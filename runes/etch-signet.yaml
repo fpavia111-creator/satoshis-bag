@@ -1,0 +1,33 @@
+# SIGNET REHEARSAL copy of etch-bag.yaml. Same settings, test name.
+# Format follows ord's own example batch.yaml.
+#
+# Run on signet first, then mainnet:
+#   ord --signet wallet batch --fee-rate 1 --batch etch-bag.yaml
+#   ord wallet batch --fee-rate <sats/vB> --batch etch-bag.yaml
+#
+# Supply design: the full supply is premined to the pool treasury (the wallet
+# that runs this file). There is deliberately NO open mint: an open mint would
+# let anyone mint BAG by paying fees, without doing any mining work. Instead,
+# BAG reaches people only by mining: the pool pays each miner from the treasury
+# according to the public share ledger (see build_payouts.py).
+#
+# Before etching: check the name is still free, e.g. at
+#   https://ordinals.com/rune/SATOSHIS%E2%80%A2BAG
+# If it's taken, pick another name here (letters A-Z, `•` as spacer).
+
+mode: separate-outputs
+postage: 10000
+
+etching:
+  rune: SATOSHIS.BAG.TEST
+  divisibility: 2
+  premine: 1000000000.00
+  supply: 1000000000.00     # must equal premine (no mint terms)
+  symbol: 💰
+  turbo: false
+
+# ord etches a rune together with an inscription. This one carries the honest
+# one-line description of the project.
+inscriptions:
+- file: bag.txt
+  title: Satoshi's Bag

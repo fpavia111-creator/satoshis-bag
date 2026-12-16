@@ -1,0 +1,25 @@
+# Public Bitcoin "puzzle" target addresses.
+#
+# These are the well-known Bitcoin puzzle addresses: keys that their creator
+# deliberately placed in known, bounded ranges (puzzle #N lives in the range
+# [2^(N-1), 2^N - 1]) and announced publicly in 2015, topped up in 2017/2023.
+# They are a public bruteforce benchmark / contest. Whoever finds a key may
+# claim it; that is the designed purpose. They are NOT anyone's personal
+# savings wallet.
+#
+# Format: puzzle_number,address   (the grinder reads the address after the comma)
+#
+# Only a handful of the lowest unsolved numbers are listed as the demo target
+# set. Lower numbers = smaller range = "least impossible". Even #71 sits in a
+# 2^70 range: ~37,000 years for a 1e9 keys/sec rig. Verify current status at a
+# public explorer before treating any line as unsolved.
+#
+71,1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU
+72,1JTK7s9YVYywfm5XUH7RNhHJH1LshCaRFR
+73,12VVRNPi4SJqUTsp6FmqDqY5sGosDtysn4
+74,1FWGcVDK3JGzCC3WtkYetULPszMaK2Jksv
+75,1J36UjUByGroXcCvmj13U6uwaVv9caEeAt
+76,1DJh2eHFYQfACPmrvpyWc8MSTYKh7w9eRF
+77,1Bxk4CQdqL9p22JEtDfdXMsng1XacifUtE
+78,15qF6X51huDjqTmF9BJgxXdt1xcj46Jmhb
+79,1ARk8HWJMn8js8tQmGUJeQHjSE7KRkn2t8

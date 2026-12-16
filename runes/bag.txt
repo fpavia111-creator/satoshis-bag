@@ -1,0 +1,4 @@
+SATOSHIS•BAG (BAG): a token mined by contributing compute to a public search of
+the Bitcoin puzzle keyspace. Odds of anyone finding a real key: effectively zero.
+The search is real, the odds are not survivable, and nothing here can move
+anyone else's coins. That is the point.
