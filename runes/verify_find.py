@@ -2,8 +2,9 @@
 """
 Satoshi's Bag — verify a reported find, Bitcoin-native.
 
-There is no reward for finding the puzzle key. This only lets anyone confirm
-that a reported find is real. The proof uses Bitcoin's own standard
+This lets anyone confirm that a reported find is real. (The pool's rule for a
+find is that the prize is split by work; see GET /prize-split. BAG plays no
+part in it.) The proof uses Bitcoin's own standard
 signed-message format (the one wallets produce with "Sign message" and
 `bitcoin-cli verifymessage` checks):
 
@@ -11,9 +12,11 @@ signed-message format (the one wallets produce with "Sign message" and
          Satoshi's Bag find report | puzzle <N> | reported by <their BTC address>
      (Any wallet holding the key can do this, e.g. Bitcoin Core:
       bitcoin-cli signmessagewithprivkey <WIF> "<message>")
-  2. They publish the message and the base64 signature.
+  2. They publish the message and the base64 signature, only after the prize
+     coins have moved: the signature reveals the public key, and with it the
+     key in a small puzzle range can be found quickly.
   3. Anyone runs this script. If it verifies, the report is proven: the signer
-     holds the puzzle key. The find is logged. Nothing is paid for it.
+     holds the puzzle key. The find is logged.
 
 The key itself is never revealed. This script only reads public data; it holds
 no keys and moves no coins.
@@ -101,7 +104,7 @@ def main():
     print(f"message : {msg}")
     print(f"target  : {target}")
     print(f"signer  : {signer}")
-    print("VALID REPORT: signer holds the puzzle key. No reward is paid for a find."
+    print("VALID REPORT: signer holds the puzzle key."
           if ok else "INVALID: signature does not come from the puzzle key for this exact message.")
     sys.exit(0 if ok else 1)
 

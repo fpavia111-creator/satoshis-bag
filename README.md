@@ -8,8 +8,10 @@ is Satoshi Nakamoto's untouched coins, which nothing here targets or could
 touch. The actual search runs against the public Bitcoin puzzle keyspace
 (puzzle #71), which was funded in 2015 as an open test of how fast keys can be
 searched. People who contribute compute earn **BAG**, a native Bitcoin rune,
-for verified shares of work. Finding the puzzle key earns nothing extra: a
-found key is reported, never spent.
+for verified shares of work. If the pool ever finds the puzzle #71 key, its
+7.1 BTC prize is split among miners by their share of the work done
+(`GET /prize-split` shows the live table). BAG holdings play no part in that
+split.
 
 **Status: not live.** The pool is not open and the rune has not been created.
 
@@ -29,7 +31,7 @@ found key is reported, never spent.
 | **The mining pool** | A coordinator that hands out non-overlapping slices of the puzzle keyspace, checks proof-of-work shares, and keeps a public ledger of who earned what. | [`pool/`](pool/) |
 | **The miner** | Scans its slice key by key, checks every key against the puzzle address, and submits shares. Needs only a payout address, no private key. | [`pool/miner.py`](pool/miner.py) |
 | **Payouts** | Turns the ledger into `ord` transfers that send each miner the BAG they earned since the last payout. | [`runes/build_payouts.py`](runes/build_payouts.py) |
-| **Find checker** | Verifies a reported find with a standard Bitcoin signed message from the puzzle key. Anyone can run it. There is no reward for a find. | [`runes/verify_find.py`](runes/verify_find.py) |
+| **Find checker** | Verifies a reported find with a standard Bitcoin signed message from the puzzle key. Anyone can run it. | [`runes/verify_find.py`](runes/verify_find.py) |
 | **Solo grinder** | The original standalone key-search spectacle, random keys with live odds. | [`grinder/`](grinder/) |
 
 ---
@@ -66,6 +68,11 @@ and sends the payouts. What keeps that honest:
 - The share ledger is public (`GET /ledger`), and so is every payout on chain.
   Anyone can recompute what each miner is owed and compare.
 - A reported find is proven with cryptography, not the operator's word.
+- The prize split is computed from the same public ledger, and it freezes the
+  moment a hit is reported, so later work can't dilute it.
+- The puzzle key never leaves the finder's machine. Sharing the prize depends
+  on the finder honouring the pool's rule; the split table says exactly who is
+  owed what.
 - Holding the treasury in a 2-of-3 multisig spreads that trust.
 
 ---
@@ -74,8 +81,10 @@ and sends the payouts. What keeps that honest:
 
 - **The search covers only the public Bitcoin puzzle keyspace.** Those keys
   were set up to be searched for.
-- **No reward for a find.** BAG is paid for verified shares of work and
-  nothing else. Holding BAG gives no right to anything the pool finds.
+- **A find is split by work, not by BAG.** If the pool finds the puzzle key,
+  the prize is shared among miners in proportion to the verified work each
+  did. Holding BAG gives no right to any of it. BAG itself is paid only for
+  shares of work.
 - **Hits are reported, never spent.** No part of this signs or broadcasts a
   transaction for coins that aren't the project's own.
 - **Payouts come only from the project's own treasury.**
@@ -111,12 +120,13 @@ and sends the payouts. What keeps that honest:
 ## Quick start
 
 ```bash
-pip install -r grinder/requirements.txt
+pip install -r pool/requirements.txt
 
-# 1) run a pool
+# 1) run a pool (see deploy/ for putting it online)
 cd pool && python3 server.py --puzzle 71 --share-bits 16 --network signet
 
-# 2) mine (anywhere that can reach the pool)
+# 2) mine (anywhere that can reach the pool), or download the ready-made
+#    miner from the repo's Releases page
 python3 miner.py --pool http://POOL_HOST:8080 --payout tb1pYourSignetAddress
 
 # 3) create the rune and pay miners (needs Bitcoin Core + ord; signet shown here for testing)

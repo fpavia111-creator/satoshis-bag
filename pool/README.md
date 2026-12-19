@@ -13,7 +13,8 @@ the work they deliver.
    range (default 2²⁴ keys). Chunks never overlap, so no two miners redo the
    same work.
 3. **Scan.** The miner walks its chunk key by key. For each key it:
-   - checks whether the key hits the puzzle address (odds ≈ 0; a hit is reported, never spent, and earns nothing extra);
+   - checks whether the key hits the puzzle address (odds ≈ 0; see "If the
+     pool finds the key" below);
    - checks whether the key is a **share**: its proof-of-work hash
      (double-SHA256 of the public key) starts with at least `share_bits` zero
      bits.
@@ -34,32 +35,69 @@ own chunk, keys below the difficulty bar, and duplicate submissions.
 What it doesn't stop: someone running many miners (that's just more compute,
 and it's paid fairly), or the operator shorting payouts (see "Trust" below).
 
+## If the pool finds the key
+
+The puzzle #71 address holds 7.1 BTC. If a miner hits its key, that prize is
+split among all miners in proportion to the work each did.
+
+- **Work** is measured by accepted shares, each weighted by its difficulty
+  (a share at `share_bits = d` stands for about 2^d keys searched). Work is
+  summed per payout address.
+- `GET /prize-split` shows the table at any time: each address's work, its
+  fraction, and its cut in sats (largest-remainder rounding, so the cuts add
+  up to exactly the prize). Amounts are gross, before network fees.
+- **The key stays on the finder's machine.** The miner writes it to
+  `PUZZLE-71-KEY-FOUND-KEEP-PRIVATE.txt`, stops, and sends the pool only a
+  hash commitment (`POST /report-hit`). The pool never receives or stores the
+  key. The moment a hit is reported, the pool freezes the split table, and
+  `/prize-split` serves that frozen table from then on.
+- BAG plays no part in the split. Only work does.
+- Nothing in this repo signs or broadcasts a transaction. Sharing the prize
+  relies on the finder honouring the split.
+
+**Keep the public key secret too.** Anyone who learns the public key of a
+puzzle address can find its private key in minutes, because the range is only
+2^70 wide (a kangaroo search). Don't publish a signed message from the key
+until the coins have moved, and know that a normal public broadcast exposes
+the public key in the mempool before it confirms.
+
 ## Run it
 
 ```bash
-pip install -r ../grinder/requirements.txt
+pip install -r requirements.txt
 
 # coordinator
 python3 server.py --puzzle 71 --share-bits 16 --reward-per-share 10 --network mainnet
 
 # a miner (any number, anywhere that can reach the pool)
-python3 miner.py --pool http://POOL_HOST:8080 --payout bc1pYourAddress
+python3 miner.py --pool http://POOL_HOST:8080 --payout bc1pYourAddress --workers 4
 ```
 
 | server flag | meaning | default |
 |---|---|---|
 | `--puzzle` | which puzzle keyspace to search (71–75) | 71 |
-| `--share-bits` | share difficulty; each +1 halves how often shares appear | 12 |
+| `--share-bits` | share difficulty; each +1 halves how often shares appear | 16 |
 | `--reward-per-share` | BAG paid per accepted share | 10 |
 | `--chunk-size` | keys per assigned chunk | 2²⁴ |
 | `--network` | network for payout addresses (`mainnet`, `signet`, `testnet`) | mainnet |
+| `--prize-btc` | puzzle prize the split table divides | puzzle / 10 (7.1) |
+| `--min-chunk-seconds` | a miner gets a fresh chunk at most this often | 30 |
+| `--register-limit` | sign-ups per client IP per hour | 20 |
+| `--request-limit` | requests per client IP per minute | 600 |
+| `--trust-proxy` | take the client IP from `X-Forwarded-For` (only behind your own proxy) | off |
 | `--db` | SQLite ledger file (keep it on local disk) | pool.sqlite |
 
-Endpoints: `POST /register`, `POST /work`, `POST /submit`, `GET /stats`,
-`GET /ledger`. `/ledger` is public on purpose so anyone can audit payouts.
+Endpoints: `POST /register`, `POST /work`, `POST /submit` (one key or a batch
+of up to 200), `POST /report-hit`, `GET /stats`, `GET /ledger`,
+`GET /prize-split`. `/ledger` and `/prize-split` are public on purpose so
+anyone can audit them.
 
-Before running it for the public: put it behind HTTPS and add rate limiting.
-The server here is a small stdlib server, fine for a demo or a trusted group.
+The pool resumes where it left off after a restart (no keyspace is handed out
+twice), rate-limits each client, and caps request size. For the public, run it
+behind HTTPS: [`../deploy/`](../deploy/) has a ready setup.
+
+Tests: `python3 test_pool.py` runs a real server and the real miner, including
+a planted "hit" to check the key never reaches the pool.
 
 ## Trust
 

@@ -179,3 +179,14 @@ def valid_address(addr, network):
     if network == "mainnet":
         return _bech32_hrp(addr) == "bc" or _b58check_version(addr) in (0x00, 0x05)
     return _bech32_hrp(addr) == "tb" or _b58check_version(addr) in (0x6F, 0xC4)
+
+
+def hit_commitment(key_int: int, miner_id: str) -> str:
+    """
+    Commitment a miner sends instead of a winning key. It proves nothing on its
+    own and reveals nothing about the key (or its public key, which would let
+    anyone search the rest of the small puzzle range). Later the finder can open
+    it by showing the key, or prove the find with runes/verify_find.py.
+    """
+    msg = f"satoshisbag-hit|{miner_id}|{key_int:064x}".encode()
+    return hashlib.sha256(msg).hexdigest()
