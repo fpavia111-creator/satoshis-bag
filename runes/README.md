@@ -52,6 +52,11 @@ python3 build_payouts.py confirm --epoch 0 --txid <txid>
 - The script refuses to build a run that would pay out more BAG in total than
   the 1,111,111,111 that exist.
 
+- **Only addresses with a paid claim fee are included** (see
+  `pool/README.md`). Each payout uses up one paid claim; the rest wait in the
+  ledger. The claim fees, already in the treasury, cover the postage and
+  network fee of the batch, so a round costs the operator about nothing.
+  `--ignore-claims` pays everyone owed (operator pays all costs).
 - Each payout run ("epoch") pays only what miners earned since the last
   confirmed run. Totals are tracked per address in `payouts/state.json`.
 - A new run can't be built while the previous one is unconfirmed, so a failed

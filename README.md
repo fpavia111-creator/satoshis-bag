@@ -8,7 +8,8 @@ is Satoshi Nakamoto's untouched coins, which nothing here targets or could
 touch. The actual search runs against the public Bitcoin puzzle keyspace
 (puzzle #71), which was funded in 2015 as an open test of how fast keys can be
 searched. People who contribute compute earn **BAG**, a native Bitcoin rune,
-for verified shares of work. If the pool ever finds the puzzle #71 key, its
+for verified shares of work, up to a fixed mining budget. To receive BAG, a
+miner pays a small claim fee in BTC that covers the cost of sending it. If the pool ever finds the puzzle #71 key, its
 7.1 BTC prize is split among miners by their share of the work done
 (`GET /prize-split` shows the live table). BAG holdings play no part in that
 split.

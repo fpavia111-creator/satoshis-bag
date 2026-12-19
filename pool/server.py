@@ -31,6 +31,8 @@ Endpoints (JSON over HTTP):
   GET  /stats                                         -> pool summary
   GET  /ledger                                        -> per-address shares, work, BAG owed
   GET  /prize-split                                   -> work-weighted split of the puzzle prize
+  POST /claim       {payout_address}                  -> BTC amount + address to pay the claim fee
+  GET  /claim-status?address=...                      -> that address's claims
 """
 
 import argparse
@@ -39,6 +41,7 @@ import re
 import sqlite3
 import threading
 import time
+import urllib.request
 import uuid
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -98,7 +101,9 @@ class Pool:
     """Thread-safe pool state backed by SQLite."""
 
     def __init__(self, db_path, puzzle, share_bits, reward_per_share, chunk_size,
-                 network="mainnet", prize_btc=None, min_chunk_seconds=30):
+                 network="mainnet", prize_btc=None, min_chunk_seconds=30,
+                 bag_budget=None, treasury_address=None, claim_fee_sats=1500,
+                 claim_min_confirmations=1, claim_ttl_hours=72):
         self.lock = threading.Lock()
         self.network = network
         self.puzzle = puzzle
@@ -106,6 +111,18 @@ class Pool:
         self.reward_per_share = reward_per_share
         self.chunk_size = chunk_size
         self.min_chunk_seconds = min_chunk_seconds
+        # BAG mining allocation: once this much BAG has been credited, later
+        # shares still count as work (prize split) but earn no more BAG.
+        self.bag_budget = bag_budget
+        # Claim fees: a miner pays a small, uniquely-sized BTC amount to the
+        # treasury to have their BAG included in the next payout. It covers the
+        # rune output's postage and its share of the network fee.
+        self.treasury_address = treasury_address
+        self.claim_fee_sats = claim_fee_sats
+        self.claim_min_conf = claim_min_confirmations
+        self.claim_ttl = claim_ttl_hours * 3600
+        if treasury_address and not pc.valid_address(treasury_address, network):
+            raise SystemExit(f"--treasury-address is not a valid {network} address")
         self.prize_sats = round((prize_btc if prize_btc is not None else puzzle / 10) * SATS_PER_BTC)
 
         addr = PUZZLES[puzzle]
@@ -129,6 +146,10 @@ class Pool:
                 commitment TEXT PRIMARY KEY, miner_id TEXT, chunk_id TEXT, ts REAL,
                 split_snapshot TEXT);
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS claims(
+                claim_id TEXT PRIMARY KEY, payout_address TEXT, amount_sats INTEGER,
+                created REAL, status TEXT, txid TEXT, paid_at REAL);
+            CREATE INDEX IF NOT EXISTS claims_open ON claims(status, amount_sats);
             CREATE INDEX IF NOT EXISTS chunks_by_miner ON chunks(miner_id, assigned);
             CREATE INDEX IF NOT EXISTS shares_by_miner ON shares(miner_id);
             """
@@ -315,6 +336,25 @@ class Pool:
                        "who found it; this table is the pool's rule for sharing the prize.")
         return out
 
+    def _bag_shares(self):
+        """Shares that earn BAG: all of them, or the earliest ones up to the budget."""
+        if self.bag_budget is None:
+            return None
+        return self.bag_budget // self.reward_per_share
+
+    def _bag_by_address(self):
+        cap = self._bag_shares()
+        if cap is None:
+            q = """SELECT m.payout_address, COUNT(*) FROM shares s
+                   JOIN miners m ON m.miner_id=s.miner_id GROUP BY m.payout_address"""
+            rows = self.db.execute(q).fetchall()
+        else:
+            q = """SELECT m.payout_address, COUNT(*) FROM
+                     (SELECT miner_id FROM shares ORDER BY rowid LIMIT ?) s
+                   JOIN miners m ON m.miner_id=s.miner_id GROUP BY m.payout_address"""
+            rows = self.db.execute(q, (cap,)).fetchall()
+        return {a: n * self.reward_per_share for a, n in rows}
+
     def ledger(self):
         with self.lock:
             rows = self.db.execute(
@@ -322,12 +362,98 @@ class Pool:
                    FROM miners m LEFT JOIN shares s ON s.miner_id=m.miner_id
                    GROUP BY m.payout_address""").fetchall()
             work, _ = self._work_by_address()
+            bag = self._bag_by_address()
+            claims = dict(self.db.execute(
+                "SELECT payout_address, COUNT(*) FROM claims WHERE status='paid' "
+                "GROUP BY payout_address").fetchall())
         return [{
             "payout_address": addr,
             "shares": n,
             "work_keys": work.get(addr, 0),
-            "bag_owed": n * self.reward_per_share,
+            "bag_owed": bag.get(addr, 0),
+            "claims_paid": claims.get(addr, 0),
         } for addr, n in rows]
+
+    # ---- claim fees ----
+
+    def create_claim(self, payout_address):
+        if not self.treasury_address:
+            raise ValueError("claims are not open yet")
+        payout_address = str(payout_address).strip()
+        with self.lock:
+            if not self.db.execute("SELECT 1 FROM miners WHERE payout_address=?",
+                                   (payout_address,)).fetchone():
+                raise ValueError("no mining recorded for this address")
+            now = time.time()
+            self.db.execute("UPDATE claims SET status='expired' WHERE status='open' AND created<?",
+                            (now - self.claim_ttl,))
+            row = self.db.execute(
+                "SELECT claim_id, amount_sats, created FROM claims "
+                "WHERE payout_address=? AND status='open'", (payout_address,)).fetchone()
+            if row:
+                claim_id, amount, created = row
+            else:
+                # A unique amount identifies the payment: fee + 1..999 sats.
+                taken = {r[0] for r in self.db.execute(
+                    "SELECT amount_sats FROM claims WHERE status='open'")}
+                free = [self.claim_fee_sats + t for t in range(1, 1000)
+                        if self.claim_fee_sats + t not in taken]
+                if not free:
+                    raise ValueError("too many open claims right now; try again later")
+                amount = free[uuid.uuid4().int % len(free)]
+                claim_id, created = uuid.uuid4().hex, now
+                self.db.execute("INSERT INTO claims VALUES(?,?,?,?, 'open', NULL, NULL)",
+                                (claim_id, payout_address, amount, created))
+            self.db.commit()
+        return {
+            "claim_id": claim_id,
+            "payout_address": payout_address,
+            "pay_to": self.treasury_address,
+            "amount_sats": amount,
+            "amount_btc": f"{amount / SATS_PER_BTC:.8f}",
+            "expires": created + self.claim_ttl,
+            "note": ("Send exactly this amount, in one payment, to pay_to. It covers the cost "
+                     "of sending your BAG (the rune output's postage and network fee). Once it "
+                     "confirms, your BAG is included in the next payout round."),
+        }
+
+    def claim_status(self, payout_address):
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT claim_id, amount_sats, status, txid, created FROM claims "
+                "WHERE payout_address=? ORDER BY created DESC LIMIT 10",
+                (str(payout_address).strip(),)).fetchall()
+        return {"payout_address": payout_address, "claims": [
+            {"claim_id": c, "amount_sats": a, "status": st, "txid": tx, "created": cr}
+            for c, a, st, tx, cr in rows]}
+
+    def match_payments(self, txs):
+        """Mark open claims paid from a list of treasury transactions.
+
+        txs: [{"txid", "confirmations", "outputs": [(address, sats), ...]}]
+        A claim is paid by one output to the treasury of exactly its amount,
+        with enough confirmations, in a tx not already used for a claim.
+        """
+        newly = []
+        with self.lock:
+            used = {r[0] for r in self.db.execute(
+                "SELECT txid FROM claims WHERE txid IS NOT NULL")}
+            open_by_amount = {a: c for c, a in self.db.execute(
+                "SELECT claim_id, amount_sats FROM claims WHERE status='open'")}
+            for tx in txs:
+                if tx["txid"] in used or tx["confirmations"] < self.claim_min_conf:
+                    continue
+                for addr, sats in tx["outputs"]:
+                    if addr == self.treasury_address and sats in open_by_amount:
+                        cid = open_by_amount.pop(sats)
+                        self.db.execute(
+                            "UPDATE claims SET status='paid', txid=?, paid_at=? WHERE claim_id=?",
+                            (tx["txid"], time.time(), cid))
+                        used.add(tx["txid"])
+                        newly.append(cid)
+                        break
+            self.db.commit()
+        return newly
 
     def stats(self):
         with self.lock:
@@ -339,6 +465,7 @@ class Pool:
                 (time.time() - 3600,)).fetchone()[0]
             hits = self.db.execute("SELECT COUNT(*) FROM hit_reports").fetchone()[0]
             work, _ = self._work_by_address()
+            bag_total = sum(self._bag_by_address().values())
             cursor = self.cursor
         return {
             "puzzle": self.puzzle,
@@ -352,10 +479,45 @@ class Pool:
             "active_miners_last_hour": active,
             "total_shares": total_shares,
             "total_work_keys": sum(work.values()),
-            "bag_owed_total": total_shares * self.reward_per_share,
+            "bag_owed_total": bag_total,
             "prize_sats": self.prize_sats,
             "puzzle_hits_reported": hits,
+            "bag_budget": self.bag_budget,
+            "bag_credited": bag_total,
+            "bag_remaining": (None if self.bag_budget is None
+                              else max(0, self.bag_budget - bag_total)),
+            "claims_open": bool(self.treasury_address),
+            "claim_fee_sats": self.claim_fee_sats,
+            "treasury_address": self.treasury_address,
         }
+
+
+def fetch_treasury_txs(api, address):
+    """Recent transactions paying the treasury, from a mempool.space-style API."""
+    def get(path):
+        req = urllib.request.Request(api.rstrip("/") + path,
+                                     headers={"User-Agent": "satoshisbag-pool"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read())
+    tip = int(get("/blocks/tip/height"))
+    out = []
+    for tx in get(f"/address/{address}/txs"):
+        st = tx.get("status", {})
+        conf = (tip - st["block_height"] + 1) if st.get("confirmed") else 0
+        out.append({"txid": tx["txid"], "confirmations": conf,
+                    "outputs": [(o.get("scriptpubkey_address"), o["value"]) for o in tx["vout"]]})
+    return out
+
+
+def watch_claims(pool, api, every):
+    while True:
+        try:
+            paid = pool.match_payments(fetch_treasury_txs(api, pool.treasury_address))
+            if paid:
+                print(f"claims paid: {len(paid)}", flush=True)
+        except Exception as e:  # noqa
+            print(f"claim watcher: {e}", flush=True)
+        time.sleep(every)
 
 
 def make_handler(pool, register_limiter, request_limiter, trust_proxy):
@@ -402,6 +564,10 @@ def make_handler(pool, register_limiter, request_limiter, trust_proxy):
                 self._send({"reward_per_share": pool.reward_per_share, "ledger": pool.ledger()})
             elif path == "/prize-split":
                 self._send(pool.prize_split())
+            elif path == "/claim-status":
+                from urllib.parse import parse_qs, urlparse
+                addr = parse_qs(urlparse(self.path).query).get("address", [""])[0]
+                self._send(pool.claim_status(addr))
             else:
                 self._send({"error": "not found"}, 404)
 
@@ -428,6 +594,8 @@ def make_handler(pool, register_limiter, request_limiter, trust_proxy):
                                     "results": results})
                     else:
                         self._send(pool.submit(mid, cid, int(b["key"])))
+                elif self.path == "/claim":
+                    self._send(pool.create_claim(b["payout_address"]))
                 elif self.path == "/report-hit":
                     self._send(pool.report_hit(str(b["miner_id"]), str(b["chunk_id"]), b["commitment"]))
                 else:
@@ -461,13 +629,26 @@ def main():
                     help="requests allowed per client IP per minute")
     ap.add_argument("--trust-proxy", action="store_true",
                     help="read the client IP from X-Forwarded-For (only behind your own proxy/tunnel)")
+    ap.add_argument("--bag-budget", type=int, default=None,
+                    help="total BAG the pool may credit for mining (the mining allocation)")
+    ap.add_argument("--treasury-address", default=None,
+                    help="BTC address that receives claim fees (opens claims when set)")
+    ap.add_argument("--claim-fee-sats", type=int, default=1500,
+                    help="base claim fee in sats; each claim adds 1-999 sats to make it unique")
+    ap.add_argument("--claim-confirmations", type=int, default=1)
+    ap.add_argument("--chain-api", default="https://mempool.space/api",
+                    help="mempool.space-compatible API used to spot claim payments")
     ap.add_argument("--db", default="pool.sqlite")
     ap.add_argument("--network", choices=["mainnet", "signet", "testnet"], default="mainnet",
                     help="Bitcoin network miners' payout addresses must be on")
     args = ap.parse_args()
 
     pool = Pool(args.db, args.puzzle, args.share_bits, args.reward_per_share, args.chunk_size,
-                args.network, args.prize_btc, args.min_chunk_seconds)
+                args.network, args.prize_btc, args.min_chunk_seconds,
+                args.bag_budget, args.treasury_address, args.claim_fee_sats,
+                args.claim_confirmations)
+    if args.treasury_address:
+        threading.Thread(target=watch_claims, args=(pool, args.chain_api, 60), daemon=True).start()
     handler = make_handler(pool, RateLimiter(args.register_limit, 3600),
                            RateLimiter(args.request_limit, 60), args.trust_proxy)
     print(f"Satoshi's Bag pool: puzzle #{args.puzzle} ({pool.target_address})")
@@ -475,6 +656,9 @@ def main():
     print(f"  share_bits={args.share_bits}  reward={args.reward_per_share} BAG/share  "
           f"prize split pool={pool.prize_sats / SATS_PER_BTC} BTC")
     print(f"  listening on http://{args.host}:{args.port}", flush=True)
+    print(f"  BAG budget: {args.bag_budget if args.bag_budget is not None else 'uncapped'}  "
+          f"claims: {'open, fee ' + str(args.claim_fee_sats) + ' sats' if args.treasury_address else 'closed'}",
+          flush=True)
     ThreadingHTTPServer((args.host, args.port), handler).serve_forever()
 
 

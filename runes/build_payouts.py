@@ -48,7 +48,7 @@ RUNE_ID = "980832:1540"
 DIVISIBILITY = 2
 SUPPLY = Decimal("1111111111")  # all premined to the treasury; no open mint
 HERE = os.path.dirname(os.path.abspath(__file__))
-PAYOUT_DIR = os.path.join(HERE, "payouts")
+PAYOUT_DIR = os.environ.get("SATOSHISBAG_PAYOUT_DIR", os.path.join(HERE, "payouts"))
 STATE = os.path.join(PAYOUT_DIR, "state.json")
 
 # ---------------------------------- payouts ----------------------------------
@@ -82,6 +82,7 @@ def build(args):
                  "if those transactions were never broadcast).")
 
     owed = {}
+    claims = {}
     skipped = []
     for row in ledger:
         addr = row["payout_address"]
@@ -90,9 +91,21 @@ def build(args):
                 skipped.append((addr, row["bag_owed"]))
             continue
         owed[addr] = owed.get(addr, 0) + row["bag_owed"]
+        claims[addr] = claims.get(addr, 0) + row.get("claims_paid", 0)
 
     deltas = {a: total - paid["paid"].get(a, 0) for a, total in owed.items()}
     deltas = {a: d for a, d in deltas.items() if d > 0}
+
+    # Claim fees: each payout to an address uses up one paid claim, so an
+    # address is paid only if it has paid more claims than it has had payouts.
+    # The claim fee covers that address's postage and share of the network fee.
+    if not args.ignore_claims:
+        counts = paid.setdefault("payouts_count", {})
+        waiting = {a: d for a, d in deltas.items() if claims.get(a, 0) <= counts.get(a, 0)}
+        deltas = {a: d for a, d in deltas.items() if a not in waiting}
+        if waiting:
+            print(f"  {len(waiting)} address(es) owed {fmt(sum(waiting.values()))} BAG are waiting "
+                  f"for a claim fee and are left out of this run.")
 
     for addr, amt in skipped:
         print(f"  skipping {addr!r}: not a valid {args.network} address ({amt} BAG held in ledger)")
@@ -155,8 +168,10 @@ def confirm(args):
         sys.exit(f"Epoch {args.epoch} has {len(pend['files'])} transaction(s); "
                  f"got {len(args.txid)} txid(s).")
     state = load_json(STATE, {"paid": {}, "epochs": []})
+    counts = state.setdefault("payouts_count", {})
     for addr, amt in pend["payouts"].items():
         state["paid"][addr] = state["paid"].get(addr, 0) + amt
+        counts[addr] = counts.get(addr, 0) + 1
     state["epochs"].append({"epoch": args.epoch, "txids": args.txid, "payouts": pend["payouts"]})
     with open(STATE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
@@ -173,6 +188,8 @@ def main():
     src.add_argument("--ledger-file")
     b.add_argument("--network", choices=["mainnet", "signet", "testnet"], default="mainnet")
     b.add_argument("--max-per-tx", type=int, default=100, help="recipients per split transaction")
+    b.add_argument("--ignore-claims", action="store_true",
+                   help="pay every address owed BAG, whether or not it paid a claim fee")
     b.add_argument("--rune", default=RUNE, help=f"rune to pay out (default {RUNE}; e.g. a signet test rune)")
     c = sub.add_parser("confirm")
     c.add_argument("--epoch", type=int, required=True)
