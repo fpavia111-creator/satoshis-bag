@@ -35,6 +35,37 @@ own chunk, keys below the difficulty bar, and duplicate submissions.
 What it doesn't stop: someone running many miners (that's just more compute,
 and it's paid fairly), or the operator shorting payouts (see "Trust" below).
 
+## Getting your BAG: the claim fee
+
+Sending a rune costs real bitcoin: every recipient's output carries a few
+hundred sats ("postage") plus its share of the network fee. So that the pool
+can keep paying everyone without running at a loss, **a miner who wants their
+BAG pays that cost themselves**, as a small claim fee:
+
+1. Run `miner --claim --payout bc1p…` (or `POST /claim`). The pool answers with
+   the treasury address and an exact amount, about 1,500–2,500 sats (base fee
+   plus 1–999 sats so each claim's amount is unique).
+2. Send exactly that amount, in one payment, to the treasury address.
+3. The pool watches the treasury address (mempool.space API) and marks the
+   claim paid after 1 confirmation. Check it at `/claim-status?address=…`.
+4. In the next payout round, everything that address has earned so far is
+   sent in one go. One claim covers one payout; claim again whenever you want
+   your next batch.
+
+The fee covers the cost of the transfer, not the BAG. A miner who never pays
+a claim keeps their BAG in the public ledger, and can claim later. If network
+fees rise far above normal, the operator may hold a round until they fall.
+Payouts are signed by the operator in their own wallet (UniSat batch send);
+the server holds no keys.
+
+## The BAG budget
+
+`--bag-budget` caps the BAG the pool will ever credit for mining (the mining
+allocation of the 1,111,111,111 supply). Shares are credited in the order they
+arrive until the budget is used up. After that, shares still count as work for
+the puzzle prize split; they just earn no more BAG. `/stats` shows
+`bag_credited` and `bag_remaining`.
+
 ## If the pool finds the key
 
 The puzzle #71 address holds 7.1 BTC. If a miner hits its key, that prize is
@@ -85,11 +116,16 @@ python3 miner.py --pool http://POOL_HOST:8080 --payout bc1pYourAddress --workers
 | `--register-limit` | sign-ups per client IP per hour | 20 |
 | `--request-limit` | requests per client IP per minute | 600 |
 | `--trust-proxy` | take the client IP from `X-Forwarded-For` (only behind your own proxy) | off |
+| `--bag-budget` | total BAG the pool may credit for mining | uncapped |
+| `--treasury-address` | BTC address that receives claim fees; claims are closed until set | none |
+| `--claim-fee-sats` | base claim fee (each claim adds 1–999 sats) | 1500 |
+| `--claim-confirmations` | confirmations before a claim counts as paid | 1 |
+| `--chain-api` | mempool.space-compatible API for spotting claim payments | mempool.space |
 | `--db` | SQLite ledger file (keep it on local disk) | pool.sqlite |
 
 Endpoints: `POST /register`, `POST /work`, `POST /submit` (one key or a batch
-of up to 200), `POST /report-hit`, `GET /stats`, `GET /ledger`,
-`GET /prize-split`. `/ledger` and `/prize-split` are public on purpose so
+of up to 200), `POST /report-hit`, `POST /claim`, `GET /stats`, `GET /ledger`,
+`GET /prize-split`, `GET /claim-status?address=…`. `/ledger` and `/prize-split` are public on purpose so
 anyone can audit them.
 
 The pool resumes where it left off after a restart (no keyspace is handed out

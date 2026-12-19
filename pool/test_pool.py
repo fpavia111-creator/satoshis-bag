@@ -185,5 +185,96 @@ class PoolTests(unittest.TestCase):
         httpd.shutdown()
 
 
+class ClaimAndBudgetTests(unittest.TestCase):
+    TREASURY = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def mkpool(self, **kw):
+        args = dict(db_path=os.path.join(self.tmp, "p.sqlite"), puzzle=71, share_bits=8,
+                    reward_per_share=10, chunk_size=1 << 16, min_chunk_seconds=0,
+                    treasury_address=self.TREASURY, claim_fee_sats=1500)
+        args.update(kw)
+        return server.Pool(**args)
+
+    def mine(self, p, miner_id, n):
+        c = p.assign_chunk(miner_id)
+        k, e = int(c["start"]), int(c["end"])
+        for _ in range(n):
+            k = find_share(k, e, 8)
+            self.assertTrue(p.submit(miner_id, c["chunk_id"], k)["accepted"])
+            k += 1
+
+    def test_budget_caps_bag_not_work(self):
+        p = self.mkpool(bag_budget=45)          # 4 shares' worth (4.5 rounds down)
+        a, b = p.register(ADDR_A), p.register(ADDR_B)
+        self.mine(p, a, 3)
+        self.mine(p, b, 3)
+        led = {r["payout_address"]: r for r in p.ledger()}
+        self.assertEqual(led[ADDR_A]["bag_owed"], 30)   # earliest shares get BAG first
+        self.assertEqual(led[ADDR_B]["bag_owed"], 10)
+        self.assertEqual(led[ADDR_B]["shares"], 3)       # work still recorded
+        st = p.stats()
+        self.assertEqual((st["bag_credited"], st["bag_remaining"]), (40, 5))
+        split = {r["payout_address"]: r["work_keys"] for r in p.prize_split()["split"]}
+        self.assertEqual(split[ADDR_A], split[ADDR_B])   # prize split unaffected
+
+    def test_claim_flow(self):
+        p = self.mkpool()
+        with self.assertRaises(ValueError):
+            p.create_claim(ADDR_A)                       # hasn't mined
+        a, b = p.register(ADDR_A), p.register(ADDR_B)
+        ca, cb = p.create_claim(ADDR_A), p.create_claim(ADDR_B)
+        self.assertEqual(p.create_claim(ADDR_A)["claim_id"], ca["claim_id"])  # reused
+        self.assertNotEqual(ca["amount_sats"], cb["amount_sats"])
+        self.assertTrue(1501 <= ca["amount_sats"] <= 2499)
+        self.assertEqual(ca["pay_to"], self.TREASURY)
+        txs = [
+            {"txid": "t0", "confirmations": 0, "outputs": [(self.TREASURY, ca["amount_sats"])]},
+            {"txid": "t1", "confirmations": 3, "outputs": [(ADDR_B, ca["amount_sats"])]},
+            {"txid": "t2", "confirmations": 2, "outputs": [(self.TREASURY, ca["amount_sats"] + 1)]},
+        ]
+        self.assertEqual(p.match_payments(txs), [])      # unconfirmed / wrong addr / wrong amt
+        txs[0]["confirmations"] = 1
+        self.assertEqual(p.match_payments(txs), [ca["claim_id"]])
+        self.assertEqual(p.match_payments(txs), [])      # same tx can't pay twice
+        led = {r["payout_address"]: r for r in p.ledger()}
+        self.assertEqual((led[ADDR_A]["claims_paid"], led[ADDR_B]["claims_paid"]), (1, 0))
+        self.assertEqual(p.claim_status(ADDR_A)["claims"][0]["status"], "paid")
+        self.assertNotEqual(p.create_claim(ADDR_A)["claim_id"], ca["claim_id"])  # next round
+
+    def test_claims_closed_without_treasury(self):
+        p = self.mkpool(treasury_address=None)
+        p.register(ADDR_A)
+        with self.assertRaises(ValueError):
+            p.create_claim(ADDR_A)
+
+    def test_payout_script_only_pays_claimed(self):
+        import subprocess
+        runes = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runes")
+        work = tempfile.mkdtemp()
+        led = {"reward_per_share": 10, "ledger": [
+            {"payout_address": ADDR_A, "shares": 5, "bag_owed": 50, "claims_paid": 1},
+            {"payout_address": ADDR_B, "shares": 5, "bag_owed": 50, "claims_paid": 0}]}
+        lf = os.path.join(work, "l.json")
+        json.dump(led, open(lf, "w"))
+        script = os.path.join(runes, "build_payouts.py")
+        env = dict(os.environ, SATOSHISBAG_PAYOUT_DIR=os.path.join(work, "payouts"))
+        out = subprocess.run([sys.executable, script, "build", "--ledger-file", lf],
+                             capture_output=True, text=True, env=env).stdout
+        self.assertIn("1 miner(s), 50.00", out)
+        self.assertIn("waiting for a claim fee", out)
+        csv = open(os.path.join(work, "payouts", "epoch-0.unisat-0.csv")).read()
+        self.assertEqual(csv, f"{ADDR_A},50.00\n")
+        subprocess.run([sys.executable, script, "confirm", "--epoch", "0", "--txid", "x"],
+                       capture_output=True, text=True, env=env, check=True)
+        led["ledger"][0]["bag_owed"] = 80           # more mining, but no new claim
+        json.dump(led, open(lf, "w"))
+        out = subprocess.run([sys.executable, script, "build", "--ledger-file", lf],
+                             capture_output=True, text=True, env=env).stdout
+        self.assertIn("Nothing new to pay", out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

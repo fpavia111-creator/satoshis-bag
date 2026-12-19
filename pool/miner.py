@@ -34,7 +34,7 @@ import urllib.request
 import pool_common as pc
 
 DEFAULT_POOL = os.environ.get("SATOSHISBAG_POOL", "https://pool.satoshisbag.com")
-VERSION = "1.1"
+VERSION = "1.2"
 FLUSH_SECONDS = 10
 
 
@@ -182,6 +182,8 @@ def main():
                     help="CPU cores to use (default: all but one)")
     ap.add_argument("--duration", type=float, default=0.0, help="seconds to mine (0 = until Ctrl-C)")
     ap.add_argument("--report-every", type=float, default=5.0)
+    ap.add_argument("--claim", action="store_true",
+                    help="request your BAG: shows the small BTC claim fee to pay, then exits")
     args = ap.parse_args()
 
     print(f"Satoshi's Bag miner {VERSION} — pool {args.pool}")
@@ -190,6 +192,19 @@ def main():
         payout = input("Your Bitcoin payout address (bc1p... recommended): ").strip()
     if not pc.valid_address(payout, "mainnet") and not pc.valid_address(payout, "signet"):
         sys.exit("That doesn't look like a valid Bitcoin address.")
+
+    if args.claim:
+        c = rpc(args.pool, "/claim", {"payout_address": payout}, retries=3)
+        if "pay_to" not in c:
+            sys.exit(f"Pool said: {c.get('error')}")
+        print(f"\nTo receive your BAG, send exactly {c['amount_sats']:,} sats "
+              f"({c['amount_btc']} BTC)\nto {c['pay_to']}\nin a single payment.\n")
+        print("The exact amount is how the pool recognises your payment. It covers the cost")
+        print("of sending your BAG. Once it confirms, your BAG goes out in the next payout round.")
+        print(f"Check it at {args.pool.rstrip('/')}/claim-status?address={payout}")
+        if getattr(sys, "frozen", False):
+            input("Press Enter to close.")
+        return
 
     try:
         st = rpc(args.pool, "/stats", retries=3)

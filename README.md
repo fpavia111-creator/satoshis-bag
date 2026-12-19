@@ -8,7 +8,8 @@ is Satoshi Nakamoto's untouched coins, which nothing here targets or could
 touch. The actual search runs against the public Bitcoin puzzle keyspace
 (puzzle #71), which was funded in 2015 as an open test of how fast keys can be
 searched. People who contribute compute earn **BAG**, a native Bitcoin rune,
-for verified shares of work. If the pool ever finds the puzzle #71 key, its
+for verified shares of work, up to a fixed mining budget. To receive BAG, a
+miner pays a small claim fee in BTC that covers the cost of sending it. If the pool ever finds the puzzle #71 key, its
 7.1 BTC prize is split among miners by their share of the work done
 (`GET /prize-split` shows the live table). BAG holdings play no part in that
 split.
@@ -27,7 +28,7 @@ split.
 
 | part | what it is | where |
 |---|---|---|
-| **The token** | `SATOSHIS•BAG` (BAG, 💰), a Bitcoin rune. 1,000,000,000 supply, all held by the pool treasury and released only as mining rewards. No open mint. | [`runes/`](runes/) |
+| **The token** | `SATOSHIS•BAG` (BAG), a Bitcoin rune, ID [`980832:1540`](https://ordinals.com/rune/980832:1540). 1,111,111,111 supply, all held by the pool treasury and released only as mining rewards. No open mint. | [`runes/`](runes/) |
 | **The mining pool** | A coordinator that hands out non-overlapping slices of the puzzle keyspace, checks proof-of-work shares, and keeps a public ledger of who earned what. | [`pool/`](pool/) |
 | **The miner** | Scans its slice key by key, checks every key against the puzzle address, and submits shares. Needs only a payout address, no private key. | [`pool/miner.py`](pool/miner.py) |
 | **Payouts** | Turns the ledger into `ord` transfers that send each miner the BAG they earned since the last payout. | [`runes/build_payouts.py`](runes/build_payouts.py) |

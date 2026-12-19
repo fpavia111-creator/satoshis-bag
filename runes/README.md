@@ -1,7 +1,10 @@
 # runes — BAG on Bitcoin
 
-BAG is a Bitcoin rune: `SATOSHIS•BAG`, symbol 💰. This folder has everything to
-create it, pay miners in it, and check a reported find.
+BAG is a Bitcoin rune: **`SATOSHIS•BAG`, rune ID `980832:1540`**, etched on
+mainnet on 2026-12-19 ([ordinals.com](https://ordinals.com/rune/980832:1540),
+etching tx `622816e9…22195`). Supply 1,111,111,111 BAG, divisibility 2, all
+premined to the treasury, no open mint. This folder has the tools to pay
+miners in it and to check a reported find.
 
 | file | what it does |
 |---|---|
@@ -14,7 +17,11 @@ create it, pay miners in it, and check a reported find.
 You need a synced Bitcoin Core node and the [`ord`](https://github.com/ordinals/ord)
 wallet. Signet works for a free rehearsal of every step.
 
-## 1. Create the rune
+## 1. Create the rune (done)
+
+The mainnet rune was etched with UniSat on 2026-12-19 using these settings
+(supply 1,111,111,111 rather than the 1,000,000,000 in the YAML below). The
+`ord` files are kept for anyone who wants to rehearse on signet.
 
 ```bash
 # check the name is free first: https://ordinals.com/rune/SATOSHIS%E2%80%A2BAG
@@ -34,11 +41,22 @@ ord wallet batch --fee-rate <sats/vB> --batch etch-bag.yaml       # for real
 ## 2. Pay miners
 
 ```bash
-python3 build_payouts.py build --ledger-url http://POOL_HOST:8080/ledger --network mainnet
+python3 build_payouts.py build --ledger-url https://pool.satoshisbag.com/ledger --network mainnet
+# send it, either way:
 ord wallet split --fee-rate <sats/vB> --splits payouts/epoch-0.splits-0.yaml
-python3 build_payouts.py confirm --epoch 0 --txid <txid from ord>
+#   or: unisat.io/utxo → Runes tab → select SATOSHIS•BAG → Send → enter each
+#       line of payouts/epoch-0.unisat-0.csv (address,amount)
+python3 build_payouts.py confirm --epoch 0 --txid <txid>
 ```
 
+- The script refuses to build a run that would pay out more BAG in total than
+  the 1,111,111,111 that exist.
+
+- **Only addresses with a paid claim fee are included** (see
+  `pool/README.md`). Each payout uses up one paid claim; the rest wait in the
+  ledger. The claim fees, already in the treasury, cover the postage and
+  network fee of the batch, so a round costs the operator about nothing.
+  `--ignore-claims` pays everyone owed (operator pays all costs).
 - Each payout run ("epoch") pays only what miners earned since the last
   confirmed run. Totals are tracked per address in `payouts/state.json`.
 - A new run can't be built while the previous one is unconfirmed, so a failed
