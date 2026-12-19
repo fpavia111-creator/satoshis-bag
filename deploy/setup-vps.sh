@@ -20,6 +20,7 @@ DOMAIN="${1:?usage: setup-vps.sh pool.yourdomain.com [site.com ...]}"
 shift
 SITES=("$@")
 REPO="https://github.com/fpavia111-creator/satoshis-bag"
+BRANCH="${BRANCH:-main}"
 APP=/opt/satoshis-bag
 DATA=/var/lib/satoshisbag
 
@@ -36,7 +37,7 @@ fi
 id satoshisbag >/dev/null 2>&1 || useradd --system --home "$DATA" --shell /usr/sbin/nologin satoshisbag
 mkdir -p "$DATA/backups" && chown -R satoshisbag: "$DATA"
 
-if [ -d "$APP/.git" ]; then git -C "$APP" pull --ff-only; else git clone --depth 1 "$REPO" "$APP"; fi
+if [ -d "$APP/.git" ]; then git -C "$APP" pull --ff-only; else git clone --depth 1 -b "$BRANCH" "$REPO" "$APP"; fi
 python3 -m venv "$APP/.venv"
 "$APP/.venv/bin/pip" install -q -r "$APP/pool/requirements.txt"
 
