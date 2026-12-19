@@ -34,7 +34,7 @@ import urllib.request
 import pool_common as pc
 
 DEFAULT_POOL = os.environ.get("SATOSHISBAG_POOL", "https://pool.satoshisbag.com")
-VERSION = "1.2"
+VERSION = "1.3"
 FLUSH_SECONDS = 10
 
 
@@ -193,6 +193,15 @@ def main():
     if not pc.valid_address(payout, "mainnet") and not pc.valid_address(payout, "signet"):
         sys.exit("That doesn't look like a valid Bitcoin address.")
 
+    # Started by double-click (no options given): offer a simple menu.
+    if len(sys.argv) == 1:
+        print("\n  1  Mine")
+        print("  2  Claim my BAG (shows the small BTC fee to pay)")
+        choice = ""
+        while choice not in ("1", "2"):
+            choice = input("Choose 1 or 2: ").strip()
+        args.claim = choice == "2"
+
     if args.claim:
         c = rpc(args.pool, "/claim", {"payout_address": payout}, retries=3)
         if "pay_to" not in c:
@@ -238,6 +247,25 @@ def main():
         input("Press Enter to close.")
 
 
+def run():
+    """Entry point. In the downloadable app, keep the window open on any exit so
+    people can read what happened instead of seeing the window vanish."""
+    frozen = getattr(sys, "frozen", False)
+    try:
+        main()
+    except SystemExit as e:
+        if frozen and e.code not in (None, 0):
+            if isinstance(e.code, str):
+                print(e.code)
+            input("Press Enter to close.")
+        raise
+    except Exception as e:  # noqa
+        if not frozen:
+            raise
+        print(f"Error: {e}")
+        input("Press Enter to close.")
+
+
 if __name__ == "__main__":
     mp.freeze_support()
-    main()
+    run()
