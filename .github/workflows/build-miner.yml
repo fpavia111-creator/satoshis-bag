@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: python -m pip install -r requirements.txt pyinstaller pillow
       - name: Linux Tk
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q python3-tk tk-dev
@@ -59,7 +59,10 @@ jobs:
         run: |
           COMMON="--onefile --collect-all coincurve --hidden-import _cffi_backend --distpath ../dist"
           pyinstaller $COMMON --name satoshisbag-miner-cli miner.py
-          pyinstaller $COMMON --windowed --name "Satoshis Bag Miner" \
+          # macOS apps are folders (.app), so the window app is built onedir there.
+          GUI_MODE="--onefile"; [ "${{ runner.os }}" = "macOS" ] && GUI_MODE="--onedir"
+          pyinstaller $GUI_MODE --collect-all coincurve --hidden-import _cffi_backend \
+            --distpath ../dist --windowed --name "Satoshis Bag Miner" \
             --icon assets/icon.ico --add-data "assets${SEP}assets" gui.py
       - name: Package
         working-directory: dist
