@@ -1,0 +1,22 @@
+[Unit]
+Description=Satoshi's Bag mining pool (puzzle #71)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=satoshisbag
+WorkingDirectory=/opt/satoshis-bag/pool
+ExecStart=/opt/satoshis-bag/.venv/bin/python server.py \
+    --host 127.0.0.1 --port 8080 --trust-proxy \
+    --puzzle 71 --share-bits 16 --reward-per-share 10 \
+    --network mainnet --db /var/lib/satoshisbag/pool.sqlite
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/satoshisbag
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

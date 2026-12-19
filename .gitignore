@@ -5,3 +5,8 @@ node_modules/
 *.sqlite-wal
 *.sqlite-shm
 runes/payouts/
+.venv/
+build/
+dist/
+*.spec
+PUZZLE-*-KEY-FOUND-KEEP-PRIVATE.txt

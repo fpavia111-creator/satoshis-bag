@@ -55,14 +55,16 @@ python3 build_payouts.py confirm --epoch 0 --txid <txid from ord>
 
 ## 3. A reported find
 
-There is no reward for finding the puzzle key. If a miner ever does, the find
-is reported and logged, never spent. A finder can prove they hold the key
-without revealing it:
+If a miner ever finds the puzzle key, the pool's rule is that the prize is
+split among miners by work (see `GET /prize-split` and `pool/README.md`). BAG
+is not involved. A finder can prove they hold the key without revealing it:
 
 1. Sign this exact message with the puzzle key, in any Bitcoin wallet that
    can sign messages:
    `Satoshi's Bag find report | puzzle 71 | reported by <your BTC address>`
-2. Publish the message and the signature.
+2. Publish the message and the signature, **only after the prize coins have
+   moved**. A signature reveals the address's public key, and with it the
+   key in a 2^70 range can be found in minutes.
 3. Anyone checks it:
    ```bash
    python3 verify_find.py --puzzle 71 --reporter <their address> --signature <base64>

@@ -1,121 +1,228 @@
 #!/usr/bin/env python3
 """
-Satoshi's Bag — pool miner (worker client).
+Satoshi's Bag — pool miner.
 
-Joins the pool with a BAG payout address, then loops: ask for a keyspace chunk,
-scan it key by key, and submit proof-of-work shares as they turn up. Each
-accepted share earns BAG in the pool ledger. Scanning is sequential, so the
-miner genuinely searches its slice of the puzzle keyspace for the (astronomically
-unlikely) puzzle_hit while it mines.
+Joins the pool with your Bitcoin payout address, then loops: ask for a slice of
+the puzzle #71 keyspace, scan it key by key, and submit proof-of-work shares.
+Each accepted share earns BAG and counts as work toward the puzzle prize split.
 
-    python3 miner.py --pool http://127.0.0.1:8080 \
-        --payout bc1pYourTaprootAddress --duration 20
+    python3 miner.py --payout bc1pYourTaprootAddress
+    python3 miner.py --pool http://127.0.0.1:8080 --payout bc1p... --duration 60
 
-The payout address is the Bitcoin address your BAG rune rewards are sent to.
-Use a Runes-aware wallet (a Taproot "bc1p..." address is the usual choice).
-The miner never needs a private key to mine.
+Run it with no arguments and it asks for your payout address.
 
-Boundary: on the near-impossible event of a real hit, the miner REPORTS it to
-the pool and prints it. It never signs or broadcasts a Bitcoin transaction and
-cannot move any coins.
+The payout address is where your BAG (a Bitcoin rune) is sent, so use a
+Runes-aware wallet; a Taproot "bc1p..." address is the usual choice. The miner
+never needs your private key.
+
+If this machine finds the puzzle key (astronomically unlikely), the miner:
+  * saves the key to a local file and prints it, on THIS machine only;
+  * sends the pool a hash commitment, never the key itself;
+  * stops mining.
+It never signs or broadcasts a Bitcoin transaction and cannot move any coins.
 """
 
 import argparse
 import json
+import multiprocessing as mp
+import os
+import sys
 import time
 import urllib.error
 import urllib.request
 
 import pool_common as pc
 
+DEFAULT_POOL = os.environ.get("SATOSHISBAG_POOL", "https://pool.satoshisbag.com")
+VERSION = "1.1"
+FLUSH_SECONDS = 10
 
-def rpc(base, path, payload=None):
+
+class PoolDown(Exception):
+    pass
+
+
+def rpc(base, path, payload=None, retries=8):
     url = base.rstrip("/") + path
     data = json.dumps(payload).encode() if payload is not None else None
-    req = urllib.request.Request(url, data=data,
-                                 headers={"Content-Type": "application/json"},
-                                 method="POST" if data is not None else "GET")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:  # pool answered with an error body
-        return json.loads(e.read() or b"{}")
+    delay = 2
+    for attempt in range(retries):
+        last = attempt == retries - 1
+        req = urllib.request.Request(url, data=data,
+                                     headers={"Content-Type": "application/json",
+                                              "User-Agent": f"satoshisbag-miner/{VERSION}"},
+                                     method="POST" if data is not None else "GET")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if (e.code == 429 or e.code >= 500) and not last:
+                pass  # back off and retry
+            else:
+                return json.loads(e.read() or b"{}")
+        except (urllib.error.URLError, OSError, ValueError):
+            if last:
+                break
+        if last:
+            break
+        time.sleep(delay)
+        delay = min(delay * 2, 60)
+    raise PoolDown(f"can't reach the pool at {base}")
 
 
-def mine(base, payout, duration, batch_report):
+def save_hit(k, puzzle, miner_id):
+    """Write the found key to a local file. It never leaves this machine."""
+    path = os.path.abspath(f"PUZZLE-{puzzle}-KEY-FOUND-KEEP-PRIVATE.txt")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(f"puzzle {puzzle}\nprivate key (hex): {k:064x}\nminer_id: {miner_id}\n"
+                f"found: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+    return path
+
+
+def worker(base, payout, duration, report_every, wid, counters, stop):
     reg = rpc(base, "/register", {"payout_address": payout})
     if "miner_id" not in reg:
-        raise SystemExit(f"Pool refused registration: {reg.get('error')}")
+        print(f"Pool refused registration: {reg.get('error')}", flush=True)
+        stop.set()
+        return
     miner_id = reg["miner_id"]
-    print(f"Registered. miner_id={miner_id[:8]}…  payout={payout}")
-
     start_t = time.time()
-    scanned = 0
-    accepted = 0
-    chunk = rpc(base, "/work", {"miner_id": miner_id})
-    k = int(chunk["start"])
-    end = int(chunk["end"])
-    target = chunk["target_hash160"]
-    share_bits = chunk["share_bits"]
-    print(f"Chunk {chunk['chunk_id'][:8]}… range {hex(k)}..{hex(end)} "
-          f"(puzzle #{chunk['puzzle']}, share_bits={share_bits})")
-
-    last = start_t
+    chunk_id = None
+    last_report = start_t
+    local = 0
     try:
-        while True:
-            if k >= end:
-                chunk = rpc(base, "/work", {"miner_id": miner_id})
-                k = int(chunk["start"]); end = int(chunk["end"])
-                target = chunk["target_hash160"]; share_bits = chunk["share_bits"]
+        while not stop.is_set():
+            chunk = rpc(base, "/work", {"miner_id": miner_id})
+            if "chunk_id" not in chunk:
+                print(f"[w{wid}] pool said: {chunk.get('error')}", flush=True)
+                time.sleep(30)
+                continue
+            if chunk["chunk_id"] == chunk_id:
+                time.sleep(5)  # finished early; the pool hands out new chunks every ~30s
+                continue
+            chunk_id = chunk["chunk_id"]
+            k, end = int(chunk["start"]), int(chunk["end"])
+            target = bytes.fromhex(chunk["target_hash160"])
+            share_bits = chunk["share_bits"]
+            if wid == 0:
+                print(f"Chunk {chunk_id[:8]}: keys {hex(k)}..{hex(end)} "
+                      f"(puzzle #{chunk['puzzle']}, share difficulty {share_bits})", flush=True)
 
-            comp, uncomp = pc.pubkeys_for(k)
-            scanned += 1
+            pending = []
+            last_flush = time.time()
 
-            # Puzzle hit check (near-zero probability) — report only, never sweep.
-            if pc.hash160(comp) == bytes.fromhex(target) or pc.hash160(uncomp) == bytes.fromhex(target):
-                print("\n" + "!" * 60)
-                print(f"POSSIBLE HIT on {chunk['puzzle']} at key {hex(k)} — REPORTING, not sweeping.")
-                print("!" * 60)
-                rpc(base, "/submit", {"miner_id": miner_id, "chunk_id": chunk["chunk_id"], "key": str(k)})
+            def flush():
+                nonlocal pending, last_flush
+                res = rpc(base, "/submit", {"miner_id": miner_id, "chunk_id": chunk_id,
+                                            "keys": pending})
+                with counters["shares"].get_lock():
+                    counters["shares"].value += int(res.get("accepted", 0))
+                pending, last_flush = [], time.time()
 
-            # Share check.
-            if pc.leading_zero_bits(pc.share_hash(comp)) >= share_bits:
-                res = rpc(base, "/submit",
-                          {"miner_id": miner_id, "chunk_id": chunk["chunk_id"], "key": str(k)})
-                if res.get("accepted"):
-                    accepted += 1
+            while k < end and not stop.is_set():
+                comp, uncomp = pc.pubkeys_for(k)
+                local += 1
+                if local >= 2048:
+                    with counters["scanned"].get_lock():
+                        counters["scanned"].value += local
+                    local = 0
 
-            k += 1
-            now = time.time()
-            if now - last >= batch_report:
-                rate = scanned / (now - start_t)
-                print(f"  scanned {scanned:,} | shares {accepted} | {rate:,.0f} keys/sec")
-                last = now
-            if duration and now - start_t >= duration:
-                break
+                if pc.hash160(comp) == target or pc.hash160(uncomp) == target:
+                    path = save_hit(k, chunk["puzzle"], miner_id)
+                    if pending:
+                        flush()
+                    commit = pc.hit_commitment(k, miner_id)
+                    try:
+                        rpc(base, "/report-hit", {"miner_id": miner_id, "chunk_id": chunk_id,
+                                                  "commitment": commit})
+                    except PoolDown:
+                        pass
+                    print("\n" + "!" * 64, flush=True)
+                    print(f"PUZZLE #{chunk['puzzle']} KEY FOUND on this machine.", flush=True)
+                    print(f"Saved to: {path}", flush=True)
+                    print("The key was NOT sent anywhere. Keep that file private and", flush=True)
+                    print("contact the pool operator. The pool's prize split is now frozen.", flush=True)
+                    print("!" * 64, flush=True)
+                    stop.set()
+                    return
+
+                if pc.leading_zero_bits(pc.share_hash(comp)) >= share_bits:
+                    pending.append(str(k))
+                k += 1
+                if pending and (len(pending) >= 100 or k >= end
+                                or time.time() - last_flush >= FLUSH_SECONDS):
+                    flush()
+
+                if wid == 0:
+                    now = time.time()
+                    if now - last_report >= report_every:
+                        rate = counters["scanned"].value / (now - start_t)
+                        print(f"  scanned {counters['scanned'].value:,} | shares "
+                              f"{counters['shares'].value} | {rate:,.0f} keys/sec", flush=True)
+                        last_report = now
+                if duration and time.time() - start_t >= duration:
+                    stop.set()
+            if pending:
+                flush()
+    except PoolDown as e:
+        print(f"[w{wid}] {e}; stopping.", flush=True)
+        stop.set()
     except KeyboardInterrupt:
-        pass
-
-    elapsed = time.time() - start_t
-    print(f"\nDone. scanned {scanned:,} keys in {elapsed:,.1f}s, "
-          f"earned {accepted} shares.")
-    try:
-        st = rpc(base, "/stats")
-        print(f"Pool now: {st['total_shares']} shares across {st['miners']} miner(s), "
-              f"{st['bag_owed_total']} BAG owed.")
-    except Exception:
-        pass
+        stop.set()
+    finally:
+        with counters["scanned"].get_lock():
+            counters["scanned"].value += local
 
 
 def main():
     ap = argparse.ArgumentParser(description="Satoshi's Bag pool miner.")
-    ap.add_argument("--pool", default="http://127.0.0.1:8080")
-    ap.add_argument("--payout", required=True, help="your Bitcoin address for BAG rune payouts")
+    ap.add_argument("--pool", default=DEFAULT_POOL, help=f"pool URL (default {DEFAULT_POOL})")
+    ap.add_argument("--payout", help="your Bitcoin address for BAG payouts and any prize share")
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1),
+                    help="CPU cores to use (default: all but one)")
     ap.add_argument("--duration", type=float, default=0.0, help="seconds to mine (0 = until Ctrl-C)")
-    ap.add_argument("--report-every", type=float, default=2.0)
+    ap.add_argument("--report-every", type=float, default=5.0)
     args = ap.parse_args()
-    mine(args.pool, args.payout, args.duration, args.report_every)
+
+    print(f"Satoshi's Bag miner {VERSION} — pool {args.pool}")
+    payout = args.payout
+    while not payout:
+        payout = input("Your Bitcoin payout address (bc1p... recommended): ").strip()
+    if not pc.valid_address(payout, "mainnet") and not pc.valid_address(payout, "signet"):
+        sys.exit("That doesn't look like a valid Bitcoin address.")
+
+    try:
+        st = rpc(args.pool, "/stats", retries=3)
+        print(f"Pool: puzzle #{st['puzzle']}, {st['miners']} miner address(es), "
+              f"{st['total_shares']:,} shares so far.")
+    except PoolDown as e:
+        sys.exit(str(e))
+
+    counters = {"scanned": mp.Value("q", 0), "shares": mp.Value("q", 0)}
+    stop = mp.Event()
+    print(f"Mining with {args.workers} worker(s). Press Ctrl-C to stop.\n", flush=True)
+    start_t = time.time()
+    procs = [mp.Process(target=worker,
+                        args=(args.pool, payout, args.duration, args.report_every, i, counters, stop),
+                        daemon=True)
+             for i in range(args.workers)]
+    for p in procs:
+        p.start()
+    try:
+        for p in procs:
+            p.join()
+    except KeyboardInterrupt:
+        stop.set()
+        for p in procs:
+            p.join(timeout=5)
+
+    elapsed = time.time() - start_t
+    print(f"\nDone. Scanned {counters['scanned'].value:,} keys in {elapsed:,.0f}s, "
+          f"{counters['shares'].value} shares accepted.")
+    if getattr(sys, "frozen", False):
+        input("Press Enter to close.")
 
 
 if __name__ == "__main__":
+    mp.freeze_support()
     main()
