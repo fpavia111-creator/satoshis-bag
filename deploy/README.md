@@ -44,58 +44,18 @@ Fine for a trial weekend, not for a launch.
 Shared cPanel hosting doesn't keep a long-running Python server alive, so the
 pool can't live next to the website.
 
-## Moving the websites onto the same server
+## SSH key from Windows (once)
 
-One server can run the pool and serve satoshisbag.com (and other sites).
-
-**1. SSH key (Windows, once).** Windows 10/11 has SSH built in. In PowerShell:
+Windows 10/11 has SSH built in. In PowerShell:
 ```powershell
 ssh-keygen -t ed25519                     # press Enter at each prompt (or set a passphrase)
 type $env:USERPROFILE\.ssh\id_ed25519.pub  # copy this line
 ```
-The `.pub` line is the public half and is safe to paste into the host. The
-file without `.pub` is the private half: it never leaves your PC.
+Paste that `.pub` line into the host's "SSH key" box when you create the
+server (DigitalOcean: Create Droplet → Authentication → SSH Key). The file
+without `.pub` is the private half and never leaves your PC. Then
+`ssh root@<server-ip>` logs you in.
 
-**2. Create the server.** E.g. DigitalOcean → Create Droplet → Ubuntu 24.04,
-Basic, 1 GB RAM, a US region. Under Authentication choose **SSH key** and
-paste the `.pub` line. Note the IP address.
-
-**3. Log in and run the setup:**
-```powershell
-ssh root@<server-ip>
-```
-```bash
-curl -fsSL https://raw.githubusercontent.com/fpavia111-creator/satoshis-bag/main/deploy/setup-vps.sh -o setup.sh
-sudo bash setup.sh pool.satoshisbag.com satoshisbag.com
-```
-
-**4. Copy the site files** from your PC (folder with index.html etc.):
-```powershell
-scp -r C:\path\to\site\* root@<server-ip>:/var/www/satoshisbag.com/
-ssh root@<server-ip> "chown -R www-data: /var/www/satoshisbag.com"
-```
-(WinSCP does the same with drag and drop.) Check the site before DNS moves by
-adding `<server-ip> satoshisbag.com` to `C:\Windows\System32\drivers\etc\hosts`
-for a moment.
-
-**5. Point DNS (GoDaddy → Domain → DNS).** Keep GoDaddy's nameservers; only
-edit records:
-- `A  @     → <server-ip>` (replaces GoDaddy hosting's IP)
-- `A  pool  → <server-ip>`
-- `CNAME www → @` (usually already there)
-- **Leave MX, TXT (SPF/DKIM) and any email records untouched.**
-
-Caddy fetches HTTPS certificates by itself within a minute of DNS arriving.
-
-**6. Cancel only the hosting plan**, after a few days of the new server
-working. Keep at GoDaddy:
-- the **domain registration** (renews yearly, separate from hosting);
-- **email**: if you have @satoshisbag.com mailboxes made in cPanel, they end
-  with the hosting plan; move them first (e.g. to Zoho Mail free tier or
-  Google Workspace). Microsoft 365 email bought from GoDaddy is separate and
-  stays.
-
-**Forms:** `notify.php` runs under PHP-FPM here, but a new server usually
-can't send email directly (hosts block port 25). Check what the form does
-before switching; storing sign-ups in a file or sending through an email API
-are the usual fixes.
+The websites stay on GoDaddy hosting; the only GoDaddy change is the `pool`
+A record. (setup-vps.sh can also serve sites if that ever changes: add the
+domain after the pool domain.)
