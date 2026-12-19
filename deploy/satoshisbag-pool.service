@@ -10,9 +10,8 @@ ExecStart=/opt/satoshis-bag/.venv/bin/python server.py \
     --host 127.0.0.1 --port 8080 --trust-proxy \
     --puzzle 71 --share-bits 16 --reward-per-share 10 \
     --network mainnet --db /var/lib/satoshisbag/pool.sqlite \
-    --bag-budget 666666666 --claim-fee-sats 2500
-# Claims open once a treasury address is added, e.g.:
-#   --treasury-address bc1p...   (the UniSat address that receives claim fees)
+    --bag-budget 666666666 --claim-fee-sats 2500 \
+    --treasury-address bc1ps0v4ctjmslm4jwkjd7vlcg4tyh0hqpqz3vtme7zs5acukjh3au7q5pl89t
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
