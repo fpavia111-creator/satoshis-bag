@@ -4,14 +4,21 @@
 #   1. In GoDaddy DNS, add an A record:  pool  ->  <this server's IP>
 #   2. ssh root@<server-ip>, then:
 #        curl -fsSL https://raw.githubusercontent.com/fpavia111-creator/satoshis-bag/main/deploy/setup-vps.sh -o setup.sh
-#        sudo bash setup.sh pool.satoshisbag.com
+#        sudo bash setup.sh pool.satoshisbag.com                  # pool only
+#        sudo bash setup.sh pool.satoshisbag.com satoshisbag.com  # pool + website
+#
+# With a website domain, the site is served from /var/www/<domain> (upload the
+# files there), www.<domain> redirects to it, 404.html works, and .php files
+# run through PHP-FPM.
 #
 # Result: https://pool.satoshisbag.com serving the pool, HTTPS certificate
 # handled by Caddy, pool restarted automatically on crash or reboot, ledger in
 # /var/lib/satoshisbag/pool.sqlite with a nightly backup.
 set -euo pipefail
 
-DOMAIN="${1:?usage: setup-vps.sh pool.yourdomain.com}"
+DOMAIN="${1:?usage: setup-vps.sh pool.yourdomain.com [site.com ...]}"
+shift
+SITES=("$@")
 REPO="https://github.com/fpavia111-creator/satoshis-bag"
 APP=/opt/satoshis-bag
 DATA=/var/lib/satoshisbag
@@ -36,6 +43,36 @@ python3 -m venv "$APP/.venv"
 install -m 644 "$APP/deploy/satoshisbag-pool.service" /etc/systemd/system/satoshisbag-pool.service
 sed "s/pool.satoshisbag.com/$DOMAIN/" "$APP/deploy/Caddyfile" > /etc/caddy/Caddyfile
 
+# Optional websites on the same server.
+if [ ${#SITES[@]} -gt 0 ]; then
+  apt-get install -y php-fpm
+  PHPSOCK=$(ls /run/php/php*-fpm.sock | head -1)
+  for SITE in "${SITES[@]}"; do
+    mkdir -p "/var/www/$SITE"
+    [ -e "/var/www/$SITE/index.html" ] || echo "<h1>$SITE is moving here</h1>" > "/var/www/$SITE/index.html"
+    chown -R www-data: "/var/www/$SITE"
+    cat >> /etc/caddy/Caddyfile <<SITECFG
+
+www.$SITE {
+	redir https://$SITE{uri} permanent
+}
+
+$SITE {
+	root * /var/www/$SITE
+	encode gzip
+	php_fastcgi unix/$PHPSOCK
+	file_server
+	handle_errors {
+		@404 expression {err.status_code} == 404
+		rewrite @404 /404.html
+		file_server
+	}
+}
+SITECFG
+  done
+fi
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
 # Nightly ledger backup (sqlite online backup, keeps 14 days).
 cat > /etc/cron.daily/satoshisbag-backup <<CRON
 #!/bin/sh
@@ -54,3 +91,4 @@ sleep 3
 echo
 echo "Local check:"; curl -s http://127.0.0.1:8080/stats; echo
 echo "Public check (works once DNS points here): https://$DOMAIN/stats"
+for SITE in "${SITES[@]}"; do echo "Website: upload files to /var/www/$SITE, then https://$SITE"; done
