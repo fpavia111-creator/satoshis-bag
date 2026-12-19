@@ -27,7 +27,7 @@ split.
 
 | part | what it is | where |
 |---|---|---|
-| **The token** | `SATOSHIS•BAG` (BAG, 💰), a Bitcoin rune. 1,000,000,000 supply, all held by the pool treasury and released only as mining rewards. No open mint. | [`runes/`](runes/) |
+| **The token** | `SATOSHIS•BAG` (BAG), a Bitcoin rune, ID [`980832:1540`](https://ordinals.com/rune/980832:1540). 1,111,111,111 supply, all held by the pool treasury and released only as mining rewards. No open mint. | [`runes/`](runes/) |
 | **The mining pool** | A coordinator that hands out non-overlapping slices of the puzzle keyspace, checks proof-of-work shares, and keeps a public ledger of who earned what. | [`pool/`](pool/) |
 | **The miner** | Scans its slice key by key, checks every key against the puzzle address, and submits shares. Needs only a payout address, no private key. | [`pool/miner.py`](pool/miner.py) |
 | **Payouts** | Turns the ledger into `ord` transfers that send each miner the BAG they earned since the last payout. | [`runes/build_payouts.py`](runes/build_payouts.py) |
