@@ -83,6 +83,8 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
     reg = rpc(base, "/register", {"payout_address": payout})
     if "miner_id" not in reg:
         print(f"Pool refused registration: {reg.get('error')}", flush=True)
+        if "error" in counters:
+            counters["error"].value = 1
         stop.set()
         return
     miner_id = reg["miner_id"]
@@ -143,6 +145,8 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
                     print("The key was NOT sent anywhere. Keep that file private and", flush=True)
                     print("contact the pool operator. The pool's prize split is now frozen.", flush=True)
                     print("!" * 64, flush=True)
+                    if "hit" in counters:
+                        counters["hit"].value = 1
                     stop.set()
                     return
 
@@ -166,6 +170,8 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
                 flush()
     except PoolDown as e:
         print(f"[w{wid}] {e}; stopping.", flush=True)
+        if "error" in counters:
+            counters["error"].value = 2
         stop.set()
     except KeyboardInterrupt:
         stop.set()

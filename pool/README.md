@@ -92,6 +92,15 @@ puzzle address can find its private key in minutes, because the range is only
 until the coins have moved, and know that a normal public broadcast exposes
 the public key in the mempool before it confirms.
 
+## The miner app
+
+`gui.py` is the desktop miner people download: paste a payout address, press
+**Start mining**, watch speed, keys checked, shares, BAG earned and your share
+of the prize split, and press **Claim my BAG** to get the exact claim fee and
+address with copy buttons. It uses the same engine as `miner.py` and saves
+settings (and, in the near-impossible case, a found key) in `~/SatoshisBag`.
+The release workflow packages it as a one-file app for Windows, macOS and Linux.
+
 ## Run it
 
 ```bash

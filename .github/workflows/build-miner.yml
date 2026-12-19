@@ -1,6 +1,8 @@
-# Builds a one-file miner for Windows, macOS and Linux with PyInstaller.
-# Run it from the Actions tab ("Run workflow"), or push a tag like miner-v1.1
-# to also publish a GitHub Release with the downloads attached.
+# Builds the miner for Windows, macOS and Linux with PyInstaller:
+#   * the window app (gui.py), the main download;
+#   * the command-line miner (miner.py), for servers and scripts.
+# Run it from the Actions tab ("Run workflow"), or publish a release with a tag
+# like miner-v1.4 to attach the downloads to that release.
 name: Build miner
 
 on:
@@ -18,29 +20,28 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            name: satoshisbag-miner-windows.exe
-            built: dist/satoshisbag-miner.exe
-          - os: macos-latest
-            name: satoshisbag-miner-macos
-            built: dist/satoshisbag-miner
-          - os: ubuntu-latest
-            name: satoshisbag-miner-linux
-            built: dist/satoshisbag-miner
+        os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: pool
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install
-        run: |
-          python -m pip install -r pool/requirements.txt pyinstaller
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Linux Tk
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q python3-tk tk-dev
       - name: Test
-        working-directory: pool
-        run: python test_pool.py
+        run: |
+          python test_pool.py
+          python -c "import tkinter, gui; print('tk', tkinter.TkVersion)"
       - name: Set default pool URL
         if: github.event_name == 'workflow_dispatch'
         shell: python
@@ -48,20 +49,38 @@ jobs:
           POOL_URL: ${{ inputs.pool_url }}
         run: |
           import os, re
-          p = "pool/miner.py"
+          p = "miner.py"
           s = open(p, encoding="utf-8").read()
           s = re.sub(r'"SATOSHISBAG_POOL", "[^"]*"', '"SATOSHISBAG_POOL", "%s"' % os.environ["POOL_URL"], s)
           open(p, "w", encoding="utf-8").write(s)
       - name: Build
-        working-directory: pool
-        run: pyinstaller --onefile --collect-all coincurve --hidden-import _cffi_backend --name satoshisbag-miner --distpath ../dist miner.py
-      - name: Rename
-        shell: bash
-        run: mv "${{ matrix.built }}" "dist/${{ matrix.name }}"
+        env:
+          SEP: ${{ runner.os == 'Windows' && ';' || ':' }}
+        run: |
+          COMMON="--onefile --collect-all coincurve --hidden-import _cffi_backend --distpath ../dist"
+          pyinstaller $COMMON --name satoshisbag-miner-cli miner.py
+          pyinstaller $COMMON --windowed --name "Satoshis Bag Miner" \
+            --icon assets/icon.ico --add-data "assets${SEP}assets" gui.py
+      - name: Package
+        working-directory: dist
+        run: |
+          mkdir -p ../out
+          case "${{ runner.os }}" in
+            Windows)
+              mv "Satoshis Bag Miner.exe" ../out/SatoshisBag-Miner-Windows.exe
+              mv satoshisbag-miner-cli.exe ../out/satoshisbag-miner-cli-windows.exe ;;
+            macOS)
+              ditto -c -k --keepParent "Satoshis Bag Miner.app" ../out/SatoshisBag-Miner-macOS.zip
+              mv satoshisbag-miner-cli ../out/satoshisbag-miner-cli-macos ;;
+            Linux)
+              mv "Satoshis Bag Miner" ../out/SatoshisBag-Miner-Linux
+              mv satoshisbag-miner-cli ../out/satoshisbag-miner-cli-linux ;;
+          esac
+          ls -la ../out
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: dist/${{ matrix.name }}
+          name: miner-${{ runner.os }}
+          path: out/*
 
   release:
     if: startsWith(github.ref, 'refs/tags/miner-v')
@@ -70,15 +89,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: out
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: out/*
           body: |
-            Satoshi's Bag miner. Download the file for your system and run it;
-            it asks for your Bitcoin payout address (a Runes-aware wallet,
-            bc1p... recommended). It never needs a private key.
+            **Satoshi's Bag Miner.** Download the app for your computer, open it,
+            paste your Bitcoin payout address (a Runes-aware wallet, bc1p… from
+            UniSat or Xverse) and press **Start mining**. Press **Claim my BAG**
+            when you want your BAG sent. No private key is ever needed.
 
-            Windows may show a SmartScreen warning because the file is not
-            code-signed: click "More info" then "Run anyway".
+            - Windows: `SatoshisBag-Miner-Windows.exe`
+            - macOS: `SatoshisBag-Miner-macOS.zip` (unzip, then right-click → Open the first time)
+            - Linux: `SatoshisBag-Miner-Linux`
+            - Command-line miners (`satoshisbag-miner-cli-*`) for servers and scripts.
+
+            The apps aren't code-signed yet. On Windows, SmartScreen may warn:
+            click "More info" then "Run anyway".
