@@ -101,6 +101,11 @@ def build(args):
         print("Nothing new to pay.")
         return
 
+    paid_before = sum(paid["paid"].values())
+    if args.rune == RUNE and paid_before + sum(deltas.values()) > SUPPLY:
+        sys.exit(f"Refusing: this would pay {fmt(paid_before + sum(deltas.values()))} BAG in "
+                 f"total, more than the {fmt(SUPPLY)} that exist.")
+
     epoch = len(paid["epochs"])
     items = sorted(deltas.items())
     files, files_unisat = [], []
@@ -132,10 +137,6 @@ def build(args):
                    "unisat_files": [os.path.basename(x) for x in files_unisat]}, f, indent=2)
 
     total = sum(deltas.values())
-    paid_before = sum(paid["paid"].values())
-    if args.rune == RUNE and paid_before + total > SUPPLY:
-        sys.exit(f"Refusing: this would pay {fmt(paid_before + total)} BAG in total, "
-                 f"more than the {fmt(SUPPLY)} that exist.")
     print(f"Epoch {epoch}: {len(deltas)} miner(s), {fmt(total)} {args.rune}"
           f"{f' (rune {RUNE_ID})' if args.rune == RUNE else ''} in {len(files)} transaction(s).")
     for x in files + files_unisat:
