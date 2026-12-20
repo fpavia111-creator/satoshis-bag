@@ -119,7 +119,7 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
             k, end = int(chunk["start"]), int(chunk["end"])
             target = bytes.fromhex(chunk["target_hash160"])
             share_bits = chunk["share_bits"]
-            _note(counters, wid, f"new chunk {chunk_id[:8]}: {end - k:,} keys from {hex(k)}")
+            _note(counters, wid, f"new chunk {chunk_id[:8]}: {end - k:,} keys")  # no key range: the log may be shared
             if wid == 0:
                 print(f"Chunk {chunk_id[:8]}: keys {hex(k)}..{hex(end)} "
                       f"(puzzle #{chunk['puzzle']}, share difficulty {share_bits})", flush=True)

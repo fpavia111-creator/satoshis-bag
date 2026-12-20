@@ -129,7 +129,7 @@ class Graph(tk.Canvas):
                 self.create_line(x, 0, x, h, fill=EDGE)
                 x -= step
         dx = w / (HISTORY - 1)
-        for n, colour in reversed(self.series):
+        for n, colour in self.series:  # first one filled, the rest drawn over it
             pts = []
             for i, v in enumerate(self.data[n]):
                 pts += [i * dx, h - 2 - (h - 4) * min(v, vmax) / vmax]
@@ -250,8 +250,7 @@ class MinerApp:
 
         root.title("Satoshi's Bag Miner")
         root.configure(bg=BG)
-        root.minsize(860, 700)
-        root.geometry("940x760")
+        self.px = max(1.0, root.winfo_fpixels("1i") / 96)  # text grows with display scaling
         try:
             self.icon = tk.PhotoImage(file=resource("icon-128.png"))
             root.iconphoto(True, self.icon)
@@ -370,18 +369,33 @@ class MinerApp:
         self.pages = {"overview": self._build_overview(self.body),
                       "performance": self._build_performance(self.body),
                       "processes": self._build_processes(self.body)}
-        self.show_tab("overview")
 
         # Footer
         foot = tk.Frame(outer, bg=BG)
-        foot.pack(fill="x", pady=(16, 0))
+        foot.pack(side="bottom", fill="x", pady=(16, 0), before=self.body)  # never cut off
         self.log = tk.Label(foot, text="Ready.", bg=BG, fg=MUTED, font=f["small"], anchor="w",
-                            justify="left", wraplength=700)
+                            justify="left", wraplength=int(700 * self.px))
         self.log.pack(fill="x")
         tk.Label(foot, text="Odds of finding the key are astronomically small. BAG is paid for the work. "
                             "A found key stays on this computer.",
                  bg=BG, fg=FAINT, font=f["small"], anchor="w").pack(fill="x", pady=(4, 0))
         self._check_addr()
+        self._fit_window()
+
+    def _fit_window(self):
+        """Open big enough for the largest tab at this display scaling, within the screen."""
+        need_w = need_h = 0
+        for key in self.pages:
+            self.show_tab(key)
+            self.root.update_idletasks()
+            need_w = max(need_w, self.root.winfo_reqwidth())
+            need_h = max(need_h, self.root.winfo_reqheight())
+        self.show_tab("overview")
+        w = min(need_w, self.root.winfo_screenwidth() - int(40 * self.px))
+        need_h += int(40 * self.px)  # room for the details and rows that appear while mining
+        h = min(need_h, self.root.winfo_screenheight() - int(100 * self.px))
+        self.root.minsize(min(w, int(760 * self.px)), min(h, int(600 * self.px)))
+        self.root.geometry(f"{w}x{h}")
 
     def _build_overview(self, parent):
         f = self.fonts
@@ -416,7 +430,7 @@ class MinerApp:
     def _build_performance(self, parent):
         f = self.fonts
         page = tk.Frame(parent, bg=BG)
-        side = tk.Frame(page, bg=BG, width=250)
+        side = tk.Frame(page, bg=BG, width=int(220 * self.px))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         main = tk.Frame(page, bg=BG)
@@ -437,7 +451,8 @@ class MinerApp:
             item = tk.Frame(side, bg=PANEL, highlightthickness=1, highlightbackground=EDGE,
                             cursor="hand2", padx=8, pady=8)
             item.pack(fill="x", pady=(0, 8))
-            spark = Graph(item, series, f, height=38, fixed_max=fixed, grid=False, width=70)
+            spark = Graph(item, series, f, height=int(32 * self.px), fixed_max=fixed, grid=False,
+                          width=int(56 * self.px))
             spark.configure(highlightthickness=0, bg=BG)
             spark.pack(side="left")
             txt = tk.Frame(item, bg=PANEL)
@@ -455,7 +470,7 @@ class MinerApp:
             tk.Label(head, text=title, bg=BG, fg=INK, font=f["title"]).pack(side="left")
             big_val = tk.Label(head, text="—", bg=BG, fg=GOLD, font=f["stat"])
             big_val.pack(side="right")
-            g = Graph(frame, series, f, height=260, fixed_max=fixed, fmt=fmt)
+            g = Graph(frame, series, f, height=int(150 * self.px), fixed_max=fixed, fmt=fmt)
             g.pack(fill="both", expand=True, pady=(8, 6))
             tk.Label(frame, text=note, bg=BG, fg=FAINT, font=f["small"]).pack(anchor="w")
             detail = tk.Label(frame, text="", bg=BG, fg=MUTED, font=f["mono"], justify="left")
@@ -513,7 +528,7 @@ class MinerApp:
                                font=f["mono"] if c else f["body"], anchor="w")
                 lab.grid(row=i + 1, column=c, sticky="w", padx=(0, 14), pady=2)
                 cells.append(lab)
-            bar = ActivityBar(self.table)
+            bar = ActivityBar(self.table, int(90 * self.px))
             bar.grid(row=i + 1, column=len(self.cols) - 1, sticky="w", pady=2)
             cells.append(bar)
             cells[0].configure(text=f"Worker {i + 1}")
