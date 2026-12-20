@@ -27,6 +27,11 @@ from tkinter import font as tkfont
 import miner
 import pool_common as pc
 
+try:  # live CPU / memory / network readings; the app still runs without it
+    import psutil
+except Exception:  # noqa
+    psutil = None
+
 APP_DIR = os.path.join(os.path.expanduser("~"), "SatoshisBag")
 PREFS = os.path.join(APP_DIR, "miner.json")
 
@@ -65,6 +70,103 @@ def save_prefs(d):
 
 def fmt_int(n):
     return f"{int(n):,}"
+
+
+def fmt_bytes_rate(b):
+    for unit in ("B/s", "KB/s", "MB/s", "GB/s"):
+        if b < 1024 or unit == "GB/s":
+            return f"{b:.0f} {unit}" if unit == "B/s" else f"{b:.1f} {unit}"
+        b /= 1024
+
+
+def fmt_bytes(b):
+    for unit in ("B", "KB", "MB", "GB"):
+        if b < 1024 or unit == "GB":
+            return f"{b:.0f} {unit}" if unit == "B" else f"{b:.1f} {unit}"
+        b /= 1024
+
+
+HISTORY = 60  # seconds shown on the graphs
+
+
+class Graph(tk.Canvas):
+    """A Task Manager style scrolling graph: newest sample on the right."""
+
+    def __init__(self, parent, series, fonts, height=200, fixed_max=None, fmt=str, grid=True, **kw):
+        super().__init__(parent, bg=PANEL, height=height, highlightthickness=1,
+                         highlightbackground=EDGE, **kw)
+        self.series = series  # list of (name, colour)
+        self.data = {n: [0.0] * HISTORY for n, _ in series}
+        self.fixed_max = fixed_max
+        self.fmt = fmt
+        self.fonts = fonts
+        self.grid_on = grid
+        self.shift = 0
+        self.bind("<Configure>", lambda e: self.draw())
+
+    def push(self, values):
+        for n, _ in self.series:
+            d = self.data[n]
+            d.append(float(values.get(n, 0) or 0))
+            del d[0]
+        self.shift = (self.shift + 1) % 10
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 10 or h < 10:
+            return
+        top = max([1e-9] + [max(d) for d in self.data.values()])
+        vmax = self.fixed_max or top * 1.15
+        if self.grid_on:
+            for i in range(1, 4):  # horizontal lines
+                y = h * i / 4
+                self.create_line(0, y, w, y, fill=EDGE)
+            step = w / (HISTORY / 10)  # a vertical line every 10 s, scrolling left
+            x = w - (self.shift / 10) * step
+            while x > 0:
+                self.create_line(x, 0, x, h, fill=EDGE)
+                x -= step
+        dx = w / (HISTORY - 1)
+        for n, colour in reversed(self.series):
+            pts = []
+            for i, v in enumerate(self.data[n]):
+                pts += [i * dx, h - 2 - (h - 4) * min(v, vmax) / vmax]
+            if n == self.series[0][0]:
+                self.create_polygon([0, h] + pts + [w, h], fill=_mix(colour, PANEL, 0.22), outline="")
+            self.create_line(pts, fill=colour, width=2 if self.grid_on else 1.5, smooth=False)
+        if self.grid_on:
+            self.create_text(w - 6, 6, anchor="ne", fill=FAINT, font=self.fonts["small"],
+                             text=self.fmt(vmax))
+            self.create_text(6, h - 6, anchor="sw", fill=FAINT, font=self.fonts["small"],
+                             text=f"{HISTORY} seconds")
+
+
+def _mix(a, b, t):
+    """Blend colour a into colour b by t (0..1); tkinter has no alpha."""
+    ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+    cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{int(cb[i] + (ca[i] - cb[i]) * t):02x}" for i in range(3))
+
+
+class ActivityBar(tk.Canvas):
+    """A small moving bar that shows a worker is busy, faster when it hashes faster."""
+
+    def __init__(self, parent, width=110):
+        super().__init__(parent, bg=PANEL, width=width, height=10, highlightthickness=0)
+        self.pos = 0.0
+        self.speed = 0.0
+
+    def step(self):
+        self.delete("all")
+        w = int(self.cget("width"))
+        self.create_rectangle(0, 3, w, 7, fill=EDGE, outline="")
+        if self.speed <= 0:
+            return
+        self.pos = (self.pos + self.speed) % (w + 30)
+        x = self.pos - 30
+        self.create_rectangle(max(0, x), 2, min(w, x + 30), 8, fill=GOLD, outline="")
 
 
 def fmt_rate(r):
@@ -139,10 +241,17 @@ class MinerApp:
         self.rate_hist = []
         self.pool_info = {}
         self.events = queue.Queue()
+        self.log_q = None
+        self.ping_ms = None
+        self.last_net = None
+        self.last_per = []
+        self.proc_cache = {}
+        self.tab = "overview"
 
         root.title("Satoshi's Bag Miner")
         root.configure(bg=BG)
-        root.minsize(760, 600)
+        root.minsize(860, 700)
+        root.geometry("940x760")
         try:
             self.icon = tk.PhotoImage(file=resource("icon-128.png"))
             root.iconphoto(True, self.icon)
@@ -153,7 +262,11 @@ class MinerApp:
         self.fonts = self._fonts()
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        if psutil:
+            psutil.cpu_percent(None)
+            self.last_net = (time.time(), psutil.net_io_counters())
         self.root.after(200, self.tick)
+        self.root.after(100, self.animate)
         threading.Thread(target=self._poll_pool, daemon=True).start()
 
     # ---------- layout ----------
@@ -240,27 +353,24 @@ class MinerApp:
         link.pack(side="right")
         link.bind("<Button-1>", lambda e: webbrowser.open(self.pool_url.rstrip("/") + "/stats"))
 
-        # Stats
-        grid = tk.Frame(outer, bg=BG)
-        grid.pack(fill="both", expand=True)
-        self.c_speed = StatCard(grid, "Speed", f, accent=GOLD)
-        self.c_keys = StatCard(grid, "Keys checked", f)
-        self.c_shares = StatCard(grid, "Shares accepted", f)
-        self.c_bag = StatCard(grid, "BAG earned", f, accent=GOLD)
-        self.c_prize = StatCard(grid, "Your share of the 7.1 BTC", f)
-        self.c_pool = StatCard(grid, "Pool", f)
-        cards = [self.c_speed, self.c_keys, self.c_shares, self.c_bag, self.c_prize, self.c_pool]
-        for i, c in enumerate(cards):
-            c.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 10, 0),
-                   pady=(0 if i < 3 else 10, 0))
-        for col in range(3):
-            grid.columnconfigure(col, weight=1, uniform="c")
-        self.c_speed.set("0 /s", "this computer")
-        self.c_keys.set("0", "this session")
-        self.c_shares.set("0", "this session")
-        self.c_bag.set("—", "all sessions, this address")
-        self.c_prize.set("—", "if the pool finds the key")
-        self.c_pool.set("—", "")
+        # Tabs, like Task Manager
+        tabs = tk.Frame(outer, bg=BG)
+        tabs.pack(fill="x")
+        self.tab_labels = {}
+        for key, name in (("overview", "Overview"), ("performance", "Performance"),
+                          ("processes", "Processes")):
+            lab = tk.Label(tabs, text=name, bg=BG, fg=MUTED, font=f["button"], padx=14, pady=6,
+                           cursor="hand2")
+            lab.pack(side="left")
+            lab.bind("<Button-1>", lambda e, k=key: self.show_tab(k))
+            self.tab_labels[key] = lab
+        tk.Frame(outer, bg=EDGE, height=1).pack(fill="x", pady=(0, 12))
+        self.body = tk.Frame(outer, bg=BG)
+        self.body.pack(fill="both", expand=True)
+        self.pages = {"overview": self._build_overview(self.body),
+                      "performance": self._build_performance(self.body),
+                      "processes": self._build_processes(self.body)}
+        self.show_tab("overview")
 
         # Footer
         foot = tk.Frame(outer, bg=BG)
@@ -273,10 +383,188 @@ class MinerApp:
                  bg=BG, fg=FAINT, font=f["small"], anchor="w").pack(fill="x", pady=(4, 0))
         self._check_addr()
 
+    def _build_overview(self, parent):
+        f = self.fonts
+        grid = tk.Frame(parent, bg=BG)
+        self.c_speed = StatCard(grid, "Speed", f, accent=GOLD)
+        self.c_keys = StatCard(grid, "Keys checked", f)
+        self.c_shares = StatCard(grid, "Shares accepted", f)
+        self.c_bag = StatCard(grid, "BAG earned", f, accent=GOLD)
+        self.c_prize = StatCard(grid, "Your share of the 7.1 BTC", f)
+        self.c_pool = StatCard(grid, "Pool", f)
+        self.c_cpu = StatCard(grid, "CPU usage", f, accent=BLUE)
+        self.c_net = StatCard(grid, "Network", f, accent=BLUE)
+        self.c_ping = StatCard(grid, "Pool response", f, accent=BLUE)
+        cards = [self.c_speed, self.c_keys, self.c_shares, self.c_bag, self.c_prize, self.c_pool,
+                 self.c_cpu, self.c_net, self.c_ping]
+        for i, c in enumerate(cards):
+            c.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 10, 0),
+                   pady=(0 if i < 3 else 10, 0))
+        for col in range(3):
+            grid.columnconfigure(col, weight=1, uniform="c")
+        self.c_speed.set("0 /s", "this computer")
+        self.c_keys.set("0", "this session")
+        self.c_shares.set("0", "this session")
+        self.c_bag.set("—", "all sessions, this address")
+        self.c_prize.set("—", "if the pool finds the key")
+        self.c_pool.set("—", "")
+        self.c_cpu.set("—", "whole computer")
+        self.c_net.set("—", "")
+        self.c_ping.set("—", "time for the pool to answer")
+        return grid
+
+    def _build_performance(self, parent):
+        f = self.fonts
+        page = tk.Frame(parent, bg=BG)
+        side = tk.Frame(page, bg=BG, width=250)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        main = tk.Frame(page, bg=BG)
+        main.pack(side="left", fill="both", expand=True, padx=(14, 0))
+        pct = lambda v: f"{v:.0f}%"  # noqa
+        self.perf = {
+            "cpu": ("CPU", [("total", BLUE), ("miner", GOLD)], 100, pct,
+                    "Blue: whole computer.  Gold: this miner."),
+            "speed": ("Hash speed", [("rate", GOLD)], None, fmt_rate,
+                      "Keys checked per second on this computer."),
+            "net": ("Network", [("down", GOLD), ("up", BLUE)], None, fmt_bytes_rate,
+                    "Gold: download.  Blue: upload.  Whole computer."),
+            "mem": ("Memory", [("used", BLUE)], 100, pct, "Memory in use on this computer."),
+        }
+        self.side_items = {}
+        self.big = {}
+        for key, (title, series, fixed, fmt, note) in self.perf.items():
+            item = tk.Frame(side, bg=PANEL, highlightthickness=1, highlightbackground=EDGE,
+                            cursor="hand2", padx=8, pady=8)
+            item.pack(fill="x", pady=(0, 8))
+            spark = Graph(item, series, f, height=38, fixed_max=fixed, grid=False, width=70)
+            spark.configure(highlightthickness=0, bg=BG)
+            spark.pack(side="left")
+            txt = tk.Frame(item, bg=PANEL)
+            txt.pack(side="left", padx=(10, 0))
+            tk.Label(txt, text=title, bg=PANEL, fg=INK, font=f["body"]).pack(anchor="w")
+            val = tk.Label(txt, text="—", bg=PANEL, fg=MUTED, font=f["small"])
+            val.pack(anchor="w")
+            for wdg in (item, spark, txt, val) + tuple(txt.winfo_children()):
+                wdg.bind("<Button-1>", lambda e, k=key: self.show_perf(k))
+            self.side_items[key] = (item, spark, val)
+
+            frame = tk.Frame(main, bg=BG)
+            head = tk.Frame(frame, bg=BG)
+            head.pack(fill="x")
+            tk.Label(head, text=title, bg=BG, fg=INK, font=f["title"]).pack(side="left")
+            big_val = tk.Label(head, text="—", bg=BG, fg=GOLD, font=f["stat"])
+            big_val.pack(side="right")
+            g = Graph(frame, series, f, height=260, fixed_max=fixed, fmt=fmt)
+            g.pack(fill="both", expand=True, pady=(8, 6))
+            tk.Label(frame, text=note, bg=BG, fg=FAINT, font=f["small"]).pack(anchor="w")
+            detail = tk.Label(frame, text="", bg=BG, fg=MUTED, font=f["mono"], justify="left")
+            detail.pack(anchor="w", pady=(8, 0))
+            self.big[key] = (frame, g, big_val, detail)
+        self.perf_sel = None
+        self.show_perf("cpu")
+        return page
+
+    def _build_processes(self, parent):
+        f = self.fonts
+        page = tk.Frame(parent, bg=BG)
+        table = tk.Frame(page, bg=PANEL, highlightthickness=1, highlightbackground=EDGE,
+                         padx=12, pady=10)
+        table.pack(fill="x")
+        self.cols = ("Name", "PID", "Status", "CPU", "Memory", "Speed", "Keys checked", "Activity")
+        for c, name in enumerate(self.cols):
+            tk.Label(table, text=name.upper(), bg=PANEL, fg=FAINT, font=f["label"],
+                     anchor="w").grid(row=0, column=c, sticky="w", padx=(0, 14), pady=(0, 6))
+        table.columnconfigure(0, weight=1)
+        self.table = table
+        self.rows = []
+        self.no_rows = tk.Label(table, text="No workers running. Press Start mining.", bg=PANEL,
+                                fg=MUTED, font=f["body"], anchor="w")
+        self.no_rows.grid(row=1, column=0, columnspan=len(self.cols), sticky="w")
+
+        tk.Label(page, text="ACTIVITY", bg=BG, fg=FAINT, font=f["label"]).pack(anchor="w", pady=(14, 4))
+        logf = tk.Frame(page, bg=PANEL, highlightthickness=1, highlightbackground=EDGE)
+        logf.pack(fill="both", expand=True)
+        self.logbox = tk.Text(logf, bg=PANEL, fg=MUTED, font=f["mono"], relief="flat", height=8,
+                              padx=10, pady=8, wrap="none", state="disabled", cursor="arrow",
+                              highlightthickness=0, insertbackground=PANEL)
+        sb = tk.Scrollbar(logf, command=self.logbox.yview, bg=PANEL, troughcolor=PANEL,
+                          relief="flat", bd=0, width=10)
+        self.logbox.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.logbox.pack(side="left", fill="both", expand=True)
+        self.logbox.tag_configure("time", foreground=FAINT)
+        self.logbox.tag_configure("who", foreground=GOLD)
+        self.logbox.tag_configure("app", foreground=BLUE)
+        self.add_log("app", "Miner app opened.")
+        return page
+
+    def _make_rows(self, n):
+        f = self.fonts
+        for r in self.rows:
+            for w in r["cells"]:
+                w.destroy()
+        self.rows = []
+        self.no_rows.grid_remove()
+        for i in range(n):
+            cells = []
+            for c in range(len(self.cols) - 1):
+                lab = tk.Label(self.table, text="", bg=PANEL, fg=INK if c == 0 else MUTED,
+                               font=f["mono"] if c else f["body"], anchor="w")
+                lab.grid(row=i + 1, column=c, sticky="w", padx=(0, 14), pady=2)
+                cells.append(lab)
+            bar = ActivityBar(self.table)
+            bar.grid(row=i + 1, column=len(self.cols) - 1, sticky="w", pady=2)
+            cells.append(bar)
+            cells[0].configure(text=f"Worker {i + 1}")
+            self.rows.append({"cells": cells, "bar": bar})
+
+    def show_tab(self, key):
+        self.tab = key
+        for k, page in self.pages.items():
+            page.pack_forget()
+        self.pages[key].pack(fill="both", expand=True)
+        for k, lab in self.tab_labels.items():
+            lab.configure(fg=GOLD if k == key else MUTED,
+                          bg=PANEL if k == key else BG)
+        if key == "processes":
+            self.root.after_idle(lambda: self.logbox.see("end"))
+
+    def show_perf(self, key):
+        self.perf_sel = key
+        for k, (frame, *_rest) in self.big.items():
+            frame.pack_forget()
+        self.big[key][0].pack(fill="both", expand=True)
+        for k, (item, spark, val) in self.side_items.items():
+            on = k == key
+            item.configure(highlightbackground=GOLD_DARK if on else EDGE)
+
+    def add_log(self, who, text):
+        box = self.logbox
+        box.configure(state="normal")
+        at_end = (not box.winfo_viewable()) or box.yview()[1] >= 0.999
+        box.insert("end", time.strftime("%H:%M:%S  "), "time")
+        box.insert("end", f"{who:<9}", "app" if who == "app" else "who")
+        box.insert("end", text + "\n")
+        lines = int(box.index("end-1c").split(".")[0])
+        if lines > 600:
+            box.delete("1.0", f"{lines - 500}.0")
+        if at_end:
+            box.see("end")
+        box.configure(state="disabled")
+
+    def animate(self):
+        if self.tab == "processes":
+            for r in self.rows:
+                r["bar"].step()
+        self.root.after(60, self.animate)
+
     # ---------- helpers ----------
 
     def say(self, text, color=MUTED):
         self.log.configure(text=text, fg=color)
+        if hasattr(self, "logbox"):
+            self.add_log("app", text)
 
     def _addr_ok(self):
         a = self.addr.get().strip()
@@ -310,13 +598,18 @@ class MinerApp:
         os.makedirs(APP_DIR, exist_ok=True)
         os.chdir(APP_DIR)  # where a found key would be saved
         self.counters = {"scanned": mp.Value("q", 0), "shares": mp.Value("q", 0),
-                         "hit": mp.Value("i", 0), "error": mp.Value("i", 0)}
+                         "hit": mp.Value("i", 0), "error": mp.Value("i", 0),
+                         "per": mp.Array("q", n, lock=False), "log": mp.Queue(2000)}
+        self.log_q = self.counters["log"]
+        self.last_per = [(time.time(), 0)] * n
+        self.proc_cache = {}
         self.stop = mp.Event()
         self.procs = [mp.Process(target=miner.worker,
                                  args=(self.pool_url, payout, 0, 1e9, i, self.counters, self.stop),
                                  daemon=True) for i in range(n)]
         for p in self.procs:
             p.start()
+        self._make_rows(n)
         self.mining = True
         self.started_at = time.time()
         self.rate_hist = [(time.time(), 0)]
@@ -335,7 +628,120 @@ class MinerApp:
         self.addr_entry.configure(state="normal")
         self.say(message, color)
 
+    def sample_system(self, rate):
+        now = time.time()
+        cpu = mem = down = up = None
+        miner_cpu = 0.0
+        miner_mem = 0
+        if psutil:
+            cpu = psutil.cpu_percent(None)
+            vm = psutil.virtual_memory()
+            mem = vm.percent
+            net = psutil.net_io_counters()
+            t0, n0 = self.last_net
+            dt = max(now - t0, 1e-3)
+            down = max(0, net.bytes_recv - n0.bytes_recv) / dt
+            up = max(0, net.bytes_sent - n0.bytes_sent) / dt
+            self.last_net = (now, net)
+            ncpu = psutil.cpu_count() or 1
+            for p in self.procs:
+                pr = self.proc_cache.get(p.pid)
+                try:
+                    if pr is None and p.pid:
+                        pr = self.proc_cache[p.pid] = psutil.Process(p.pid)
+                        pr.cpu_percent(None)
+                    if pr is not None:
+                        c = pr.cpu_percent(None)
+                        m = pr.memory_info().rss
+                        miner_cpu += c / ncpu
+                        miner_mem += m
+                        self.proc_cache[(p.pid, "last")] = (c, m)
+                except Exception:  # noqa
+                    pass
+            try:
+                miner_mem += psutil.Process().memory_info().rss
+            except Exception:  # noqa
+                pass
+
+        # Overview cards
+        if cpu is not None:
+            self.c_cpu.set(f"{cpu:.0f}%", f"miner {miner_cpu:.0f}% · memory {mem:.0f}%")
+            self.c_net.set(f"↓ {fmt_bytes_rate(down)}", f"↑ {fmt_bytes_rate(up)} · whole computer")
+        else:
+            self.c_cpu.set("—", "install psutil for live readings")
+            self.c_net.set("—", "")
+        if self.ping_ms is not None:
+            self.c_ping.set(f"{self.ping_ms:.0f} ms", "time for the pool to answer")
+
+        # Graphs
+        vals = {"cpu": {"total": cpu or 0, "miner": miner_cpu},
+                "speed": {"rate": rate},
+                "net": {"down": down or 0, "up": up or 0},
+                "mem": {"used": mem or 0}}
+        texts = {"cpu": f"{(cpu or 0):.0f}%", "speed": fmt_rate(rate),
+                 "net": f"↓{fmt_bytes_rate(down or 0)}  ↑{fmt_bytes_rate(up or 0)}",
+                 "mem": f"{(mem or 0):.0f}%"}
+        for k in self.perf:
+            item, spark, val = self.side_items[k]
+            spark.push(vals[k])
+            val.configure(text=texts[k])
+            frame, g, big_val, detail = self.big[k]
+            g.push(vals[k])
+            big_val.configure(text=texts[k])
+        ncores = os.cpu_count() or 1
+        workers = len(self.procs)
+        self.big["cpu"][3].configure(text=(
+            f"Cores on this computer  {ncores}\nMining workers          {workers}\n"
+            f"Miner CPU               {miner_cpu:.0f}%"))
+        self.big["speed"][3].configure(text=(
+            f"Keys this session       {fmt_int(self.counters['scanned'].value) if self.counters else 0}\n"
+            f"Shares this session     {fmt_int(self.counters['shares'].value) if self.counters else 0}\n"
+            f"Running for             {self._elapsed()[3:] if self.mining else '—'}"))
+        ping = f"{self.ping_ms:.0f} ms" if self.ping_ms is not None else "—"
+        self.big["net"][3].configure(text=(
+            f"Pool                    {self.pool_url}\nPool response           {ping}"))
+        if psutil:
+            vm = psutil.virtual_memory()
+            self.big["mem"][3].configure(text=(
+                f"In use                  {fmt_bytes(vm.used)} of {fmt_bytes(vm.total)}\n"
+                f"Used by this miner      {fmt_bytes(miner_mem)}"))
+
+        # Process rows
+        if self.rows:
+            per = self.counters["per"] if self.counters else None
+            for i, r in enumerate(self.rows):
+                p = self.procs[i] if i < len(self.procs) else None
+                cells = r["cells"]
+                alive = p is not None and p.is_alive()
+                done = per[i] if per is not None else 0
+                t0, d0 = self.last_per[i] if i < len(self.last_per) else (now, done)
+                wr = (done - d0) / max(now - t0, 1e-3)
+                if i < len(self.last_per):
+                    self.last_per[i] = (now, done)
+                c, m = self.proc_cache.get((p.pid, "last"), (0, 0)) if p else (0, 0)
+                cells[1].configure(text=str(p.pid) if p and p.pid else "—")
+                cells[2].configure(text="Mining" if alive else "Stopped",
+                                   fg=GOOD if alive else FAINT)
+                cells[3].configure(text=f"{c / max(1, ncores):.0f}%" if alive else "0%")
+                cells[4].configure(text=fmt_bytes(m) if alive else "—")
+                cells[5].configure(text=fmt_rate(wr) if alive else "—")
+                cells[6].configure(text=fmt_int(done))
+                r["bar"].speed = min(9.0, 1.5 + wr / 4000) if alive and wr > 0 else (0.8 if alive else 0)
+
+    def drain_log(self):
+        q = self.log_q
+        if q is None:
+            return
+        for _ in range(200):
+            try:
+                t, wid, text = q.get_nowait()
+            except Exception:  # noqa
+                break
+            self.add_log(f"worker {wid + 1}", text)
+
     def tick(self):
+        rate = 0.0
+        self.drain_log()
         if self.mining and self.counters:
             now = time.time()
             scanned = self.counters["scanned"].value
@@ -343,6 +749,8 @@ class MinerApp:
             self.rate_hist = [x for x in self.rate_hist if now - x[0] <= 10]
             t0, s0 = self.rate_hist[0]
             rate = (scanned - s0) / (now - t0) if now > t0 else 0
+            if not self.counters["shares"].value and not scanned:
+                rate = 0.0
             self.c_speed.set(fmt_rate(rate), "this computer")
             self.c_keys.set(fmt_int(scanned), self._elapsed())
             self.c_shares.set(fmt_int(self.counters["shares"].value), "this session")
@@ -357,6 +765,10 @@ class MinerApp:
                 self.stop_mining("Mining stopped.")
         while not self.events.empty():
             self.events.get()()
+        try:
+            self.sample_system(rate if self.mining else 0.0)
+        except Exception as e:  # noqa  (a reading must never stop the miner)
+            self.log.configure(text=f"Readings paused: {e}")
         self.root.after(1000, self.tick)
 
     def _elapsed(self):
@@ -368,7 +780,9 @@ class MinerApp:
     def _poll_pool(self):
         while True:
             try:
+                t0 = time.time()
                 st = miner.rpc(self.pool_url, "/stats", retries=1)
+                self.ping_ms = (time.time() - t0) * 1000
                 addr = self.addr.get().strip()
                 mine = None
                 prize = None
@@ -380,7 +794,7 @@ class MinerApp:
                 self.events.put(lambda st=st, mine=mine, prize=prize: self._show_pool(st, mine, prize))
             except Exception:  # noqa
                 self.events.put(lambda: self.status.configure(text="●  Pool offline", fg=BAD))
-            time.sleep(15)
+            time.sleep(10)
 
     def _show_pool(self, st, mine, prize):
         self.pool_info = st

@@ -97,7 +97,12 @@ the public key in the mempool before it confirms.
 `gui.py` is the desktop miner people download: paste a payout address, press
 **Start mining**, watch speed, keys checked, shares, BAG earned and your share
 of the prize split, and press **Claim my BAG** to get the exact claim fee and
-address with copy buttons. It uses the same engine as `miner.py` and saves
+address with copy buttons. Three tabs, like Task Manager: **Overview** (the
+numbers plus CPU, network and pool response time), **Performance** (scrolling
+60-second graphs of CPU, hash speed, network and memory) and **Processes** (one
+row per mining worker with PID, CPU, memory, speed and a moving activity bar,
+plus a live activity log of chunks and shares). Readings come from `psutil`.
+It uses the same engine as `miner.py` and saves
 settings (and, in the near-impossible case, a found key) in `~/SatoshisBag`.
 The release workflow packages it as a one-file app for Windows, macOS and Linux.
 

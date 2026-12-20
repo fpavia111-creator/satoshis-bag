@@ -79,7 +79,18 @@ def save_hit(k, puzzle, miner_id):
     return path
 
 
+def _note(counters, wid, text):
+    """Send a line to the window app's activity log (no-op for the console miner)."""
+    q = counters.get("log")
+    if q is not None:
+        try:
+            q.put_nowait((time.time(), wid, text))
+        except Exception:  # noqa
+            pass
+
+
 def worker(base, payout, duration, report_every, wid, counters, stop):
+    _note(counters, wid, "registering with the pool")
     reg = rpc(base, "/register", {"payout_address": payout})
     if "miner_id" not in reg:
         print(f"Pool refused registration: {reg.get('error')}", flush=True)
@@ -88,6 +99,8 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
         stop.set()
         return
     miner_id = reg["miner_id"]
+    per = counters.get("per")
+    _note(counters, wid, f"registered as miner {miner_id[:8]}")
     start_t = time.time()
     chunk_id = None
     last_report = start_t
@@ -106,6 +119,7 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
             k, end = int(chunk["start"]), int(chunk["end"])
             target = bytes.fromhex(chunk["target_hash160"])
             share_bits = chunk["share_bits"]
+            _note(counters, wid, f"new chunk {chunk_id[:8]}: {end - k:,} keys from {hex(k)}")
             if wid == 0:
                 print(f"Chunk {chunk_id[:8]}: keys {hex(k)}..{hex(end)} "
                       f"(puzzle #{chunk['puzzle']}, share difficulty {share_bits})", flush=True)
@@ -117,8 +131,10 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
                 nonlocal pending, last_flush
                 res = rpc(base, "/submit", {"miner_id": miner_id, "chunk_id": chunk_id,
                                             "keys": pending})
+                got = int(res.get("accepted", 0))
                 with counters["shares"].get_lock():
-                    counters["shares"].value += int(res.get("accepted", 0))
+                    counters["shares"].value += got
+                _note(counters, wid, f"sent {len(pending)} share(s), {got} accepted")
                 pending, last_flush = [], time.time()
 
             while k < end and not stop.is_set():
@@ -127,6 +143,8 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
                 if local >= 2048:
                     with counters["scanned"].get_lock():
                         counters["scanned"].value += local
+                    if per is not None:
+                        per[wid] += local
                     local = 0
 
                 if pc.hash160(comp) == target or pc.hash160(uncomp) == target:
@@ -178,6 +196,9 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
     finally:
         with counters["scanned"].get_lock():
             counters["scanned"].value += local
+        if per is not None:
+            per[wid] += local
+        _note(counters, wid, "stopped")
 
 
 def main():
