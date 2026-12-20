@@ -88,6 +88,9 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
         stop.set()
         return
     miner_id = reg["miner_id"]
+    live = "w_pid" in counters  # per-process values for the app's Activity view
+    if live:
+        counters["w_pid"][wid] = os.getpid()
     start_t = time.time()
     chunk_id = None
     last_report = start_t
@@ -104,6 +107,7 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
                 continue
             chunk_id = chunk["chunk_id"]
             k, end = int(chunk["start"]), int(chunk["end"])
+            first, size = k, max(1, end - k)
             target = bytes.fromhex(chunk["target_hash160"])
             share_bits = chunk["share_bits"]
             if wid == 0:
@@ -127,6 +131,9 @@ def worker(base, payout, duration, report_every, wid, counters, stop):
                 if local >= 2048:
                     with counters["scanned"].get_lock():
                         counters["scanned"].value += local
+                    if live:
+                        counters["w_scanned"][wid] += local
+                        counters["w_progress"][wid] = (k - first) / size
                     local = 0
 
                 if pc.hash160(comp) == target or pc.hash160(uncomp) == target:

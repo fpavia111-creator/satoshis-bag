@@ -24,6 +24,7 @@ import tkinter as tk
 import webbrowser
 from tkinter import font as tkfont
 
+import activity
 import miner
 import pool_common as pc
 
@@ -42,6 +43,8 @@ GOLD_DARK = "#B8873F"
 BLUE = "#6684C9"
 GOOD = "#7FB77E"
 BAD = "#D9705A"
+THEME = {"BG": BG, "PANEL": PANEL, "EDGE": EDGE, "INK": INK, "MUTED": MUTED, "FAINT": FAINT,
+         "GOLD": GOLD, "GOLD_DARK": GOLD_DARK, "BLUE": BLUE, "GOOD": GOOD, "FILL": "#1B1E2B"}
 
 
 def resource(name):
@@ -240,9 +243,25 @@ class MinerApp:
         link.pack(side="right")
         link.bind("<Button-1>", lambda e: webbrowser.open(self.pool_url.rstrip("/") + "/stats"))
 
-        # Stats
-        grid = tk.Frame(outer, bg=BG)
-        grid.pack(fill="both", expand=True)
+        # Two views in the same space: Activity (live graphs) and Stats (totals)
+        tabs = tk.Frame(outer, bg=BG)
+        tabs.pack(fill="x", pady=(0, 10))
+        views = tk.Frame(outer, bg=BG)
+        views.pack(fill="both", expand=True)
+        views.rowconfigure(0, weight=1)
+        views.columnconfigure(0, weight=1)
+        self.activity = activity.ActivityPanel(views, f, THEME, fmt_rate)
+        grid = tk.Frame(views, bg=BG)
+        self.views = {"Activity": self.activity, "Stats": grid}
+        self.tabs = {}
+        for name in self.views:
+            t = tk.Label(tabs, text=name, bg=BG, cursor="hand2", font=f["button"], pady=4)
+            t.pack(side="left", padx=(0, 20))
+            t.bind("<Button-1>", lambda e, n=name: self.show_view(n))
+            self.tabs[name] = t
+            self.views[name].grid(row=0, column=0, sticky="nsew")
+        self.show_view("Activity")
+
         self.c_speed = StatCard(grid, "Speed", f, accent=GOLD)
         self.c_keys = StatCard(grid, "Keys checked", f)
         self.c_shares = StatCard(grid, "Shares accepted", f)
@@ -266,7 +285,7 @@ class MinerApp:
         foot = tk.Frame(outer, bg=BG)
         foot.pack(fill="x", pady=(16, 0))
         self.log = tk.Label(foot, text="Ready.", bg=BG, fg=MUTED, font=f["small"], anchor="w",
-                            justify="left", wraplength=700)
+                            justify="left", wraplength=int(700 * self.activity.px))
         self.log.pack(fill="x")
         tk.Label(foot, text="Odds of finding the key are astronomically small. BAG is paid for the work. "
                             "A found key stays on this computer.",
@@ -274,6 +293,13 @@ class MinerApp:
         self._check_addr()
 
     # ---------- helpers ----------
+
+    def show_view(self, name):
+        self.activity.active = name == "Activity"
+        for n, view in self.views.items():
+            if n == name:
+                view.tkraise()  # both stay laid out, so the window keeps its size
+            self.tabs[n].configure(fg=GOLD if n == name else FAINT)
 
     def say(self, text, color=MUTED):
         self.log.configure(text=text, fg=color)
@@ -310,13 +336,15 @@ class MinerApp:
         os.makedirs(APP_DIR, exist_ok=True)
         os.chdir(APP_DIR)  # where a found key would be saved
         self.counters = {"scanned": mp.Value("q", 0), "shares": mp.Value("q", 0),
-                         "hit": mp.Value("i", 0), "error": mp.Value("i", 0)}
+                         "hit": mp.Value("i", 0), "error": mp.Value("i", 0),
+                         **activity.worker_counters(mp, n)}
         self.stop = mp.Event()
         self.procs = [mp.Process(target=miner.worker,
                                  args=(self.pool_url, payout, 0, 1e9, i, self.counters, self.stop),
                                  daemon=True) for i in range(n)]
         for p in self.procs:
             p.start()
+        self.activity.watch(self.counters)
         self.mining = True
         self.started_at = time.time()
         self.rate_hist = [(time.time(), 0)]
@@ -330,6 +358,7 @@ class MinerApp:
             self.stop.set()
         procs, self.procs = self.procs, []
         threading.Thread(target=lambda: [p.join(timeout=10) for p in procs], daemon=True).start()
+        self.activity.watch(None)
         self.mining = False
         self.start_btn.set(text="Start mining", primary=True, enabled=self._addr_ok())
         self.addr_entry.configure(state="normal")
@@ -368,7 +397,9 @@ class MinerApp:
     def _poll_pool(self):
         while True:
             try:
+                t0 = time.monotonic()
                 st = miner.rpc(self.pool_url, "/stats", retries=1)
+                self.activity.pool_ms = (time.monotonic() - t0) * 1000
                 addr = self.addr.get().strip()
                 mine = None
                 prize = None
@@ -379,6 +410,7 @@ class MinerApp:
                     prize = next((r for r in split.get("split", []) if r["payout_address"] == addr), None)
                 self.events.put(lambda st=st, mine=mine, prize=prize: self._show_pool(st, mine, prize))
             except Exception:  # noqa
+                self.activity.pool_ms = None
                 self.events.put(lambda: self.status.configure(text="●  Pool offline", fg=BAD))
             time.sleep(15)
 
