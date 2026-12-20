@@ -64,6 +64,17 @@ jobs:
           pyinstaller $GUI_MODE --collect-all coincurve --hidden-import _cffi_backend \
             --distpath ../dist --windowed --name "Satoshis Bag Miner" \
             --icon assets/icon.ico --add-data "assets${SEP}assets" gui.py
+      - name: Check the packaged miner really mines
+        timeout-minutes: 3
+        run: |
+          python server.py --host 127.0.0.1 --port 18080 --puzzle 71 --share-bits 10 \
+            --network mainnet --db "$RUNNER_TEMP/test.sqlite" &
+          SERVER=$!
+          sleep 4
+          ../dist/satoshisbag-miner-cli --pool http://127.0.0.1:18080 --workers 2 --duration 25 \
+            --payout bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0 </dev/null || true
+          python -c "import json, urllib.request as u; n = json.load(u.urlopen('http://127.0.0.1:18080/stats'))['total_shares']; print('shares accepted:', n); assert n > 0"
+          kill $SERVER || true
       - name: Package
         working-directory: dist
         run: |
@@ -109,4 +120,5 @@ jobs:
             - Command-line miners (`satoshisbag-miner-cli-*`) for servers and scripts.
 
             The apps aren't code-signed yet. On Windows, SmartScreen may warn:
-            click "More info" then "Run anyway".
+            click "More info" then "Run anyway". Windows 11 PCs with Smart App
+            Control turned on may block the app completely until it is signed.

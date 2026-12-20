@@ -34,7 +34,7 @@ import urllib.request
 import pool_common as pc
 
 DEFAULT_POOL = os.environ.get("SATOSHISBAG_POOL", "https://pool.satoshisbag.com")
-VERSION = "1.3"
+VERSION = "1.4"
 FLUSH_SECONDS = 10
 
 
